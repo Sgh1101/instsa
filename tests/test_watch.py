@@ -1,0 +1,531 @@
+"""자동 저장(watch.py). 인스타그램 대신 로컬 HTTP 서버가 목록 API를 흉내 냅니다."""
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "android" / "app" / "src" / "main" / "python"))
+
+import android_api  # noqa: E402
+import igdl  # noqa: E402
+import watch  # noqa: E402
+
+SID = "12345678901%3AabcDEFghiJKL%3A27%3AAYfSignatureValue123"
+CSRF = "csrfTOKENcsrfTOKEN1234"
+START = 1_800_000_000  # 계정을 추가한 시각
+SEARCH = "/web/search/topsearch/"
+FEED = "/api/v1/feed/user/77/"
+
+
+class FakeInstagram:
+    """경로 → 응답. 응답은 (상태, 본문, 헤더) 또는 쿼리를 받아 그것을 돌려주는 함수."""
+
+    def __init__(self):
+        self.calls = []
+        self.headers = []
+        self.routes = {SEARCH: (200, {"users": [{"user": {"pk": "77", "username": "nasa"}}], "status": "ok"}),
+                       FEED: (200, feed())}
+
+    def paths(self):
+        return [path for path, _ in self.calls]
+
+
+def post(code, age=60, kind=2, pinned=False, children=None):
+    """age: 계정을 추가하고 몇 초 뒤에 올라왔는지(음수면 그 전)."""
+    item = {"code": code, "taken_at": START + age, "media_type": kind}
+    if children:
+        item |= {"media_type": 8, "carousel_media": [{"media_type": k} for k in children]}
+    if pinned:
+        item["timeline_pinned_user_ids"] = [77]
+    return item
+
+
+def feed(*items, cursor=None, private=False):
+    return {"items": list(items), "more_available": bool(cursor), "next_max_id": cursor,
+            "user": {"username": "nasa", "is_private": private}, "status": "ok"}
+
+
+@pytest.fixture
+def instagram(monkeypatch):
+    fake = FakeInstagram()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            url = urlparse(self.path)
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            fake.calls.append((url.path, query))
+            fake.headers.append(dict(self.headers))
+            reply = fake.routes.get(url.path, (404, {"message": "", "status": "fail"}))
+            status, body, *headers = reply(query) if callable(reply) else reply
+            data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+            self.send_response(status)
+            for k, v in (headers[0] if headers else {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(watch, "BASE", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    yield fake
+    server.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch, tmp_path):
+    """시계를 START에 멈춰 두고, 테스트가 clock.now를 바꿔 시간을 보냅니다."""
+    monkeypatch.setenv("IGDL_DATA_DIR", str(tmp_path / "data"))
+    for k in ("IG_COOKIES_FILE", "IG_COOKIES_FROM_BROWSER"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(igdl, "VIDEO_FORMAT", igdl.VIDEO_FORMAT)
+    monkeypatch.setattr(android_api, "_lib", None)
+    for name, value in (("_running", False), ("_paused_before", False), ("_removed", None)):
+        monkeypatch.setattr(watch, name, value)
+
+    class Clock:
+        now = START
+        slept = []
+
+        def time(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.slept.append(seconds)
+
+    c = Clock()
+    c.slept = []
+    monkeypatch.setattr(watch, "time", c)
+    igdl.save_cookies(SID, CSRF)
+    return c
+
+
+def add(name="nasa", **options):
+    r = watch.action("add", json.dumps({"name": name, **options}))
+    assert r["ok"], r
+    return r
+
+
+def account(name="nasa"):
+    return next(a for a in watch._load()["accounts"] if a["name"] == name)
+
+
+# ---- 계정 추가와 입력 확인 -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "nasa", "@nasa", " NASA ", "https://www.instagram.com/nasa/", "instagram.com/nasa?igsh=abc",
+    "https://www.instagram.com/nasa/reels/", "이 프로필 보세요 https://www.instagram.com/nasa?igsh=x 좋아요",
+])
+def test_account_name_from_text_or_profile_link(text):
+    assert add(text)["name"] == "nasa"
+
+
+@pytest.mark.parametrize("text", ["", "나사", "na sa", "..", "a" * 31, "https://www.instagram.com/p/ABC/",
+                                  "https://www.instagram.com/reel/ABC/", "https://www.instagram.com/", "explore"])
+def test_bad_account_name_is_reported_on_the_name_field(text):
+    r = watch.action("add", json.dumps({"name": text}))
+    assert (r["ok"], r["field"]) == (False, "name") and r["error"]
+    assert r["state"]["accounts"] == []
+
+
+def test_defaults_are_account_album_and_videos_only():
+    [a] = add()["state"]["accounts"]
+    assert (a["album"], a["folder"], a["photos"], a["on"]) == ("nasa", "auto", False, True)
+
+
+def test_album_is_cleaned_and_unknown_folder_falls_back():
+    [a] = add(album="  우주   여행. ", folder="/etc")["state"]["accounts"]
+    assert (a["album"], a["folder"]) == ("우주 여행", "auto")
+
+
+@pytest.mark.parametrize("album", ["a/b", "..\\x", ".숨김", "a:b", "x" * 41, "a\x00b"])
+def test_bad_album_is_reported_on_the_album_field(album):
+    r = watch.action("add", json.dumps({"name": "nasa", "album": album}))
+    assert (r["ok"], r["field"]) == (False, "album")
+
+
+def test_duplicate_and_too_many_accounts():
+    add()
+    assert "이미" in watch.action("add", '{"name": "@NASA"}')["error"]
+    for i in range(watch.MAX_ACCOUNTS - 1):
+        add(f"user{i}")
+    r = watch.action("add", '{"name": "onemore"}')
+    assert not r["ok"] and str(watch.MAX_ACCOUNTS) in r["error"]
+
+
+def test_update_keeps_what_was_already_seen(instagram):
+    add()
+    instagram.routes[FEED] = (200, feed(post("NEW1")))
+    watch.check("nasa")
+    r = watch.action("update", json.dumps({"name": "nasa", "album": "우주", "folder": "dcim", "photos": True}))
+    assert r["ok"]
+    a = account()
+    assert (a["album"], a["folder"], a["photos"]) == ("우주", "dcim", True)
+    assert a["seen"] == ["NEW1"] and a["start"] == START and a["id"] == "77"
+
+
+def test_remove_can_be_undone_with_everything_intact(instagram):
+    add(album="우주")
+    add("esa")
+    instagram.routes[FEED] = (200, feed(post("NEW1")))
+    watch.check("nasa")
+    before = watch._load()["accounts"]
+    assert [a["name"] for a in watch.action("remove", '{"name": "nasa"}')["state"]["accounts"]] == ["esa"]
+    assert watch.action("undo_remove")["ok"]
+    assert watch._load()["accounts"] == before  # 순서까지 그대로
+    watch.action("undo_remove")  # 두 번 눌러도 하나만
+    assert watch._load()["accounts"] == before
+
+
+# ---- 새 글 찾기 -----------------------------------------------------------------
+
+
+def test_only_posts_after_adding_are_queued_oldest_first(instagram):
+    add(album="우주", folder="dcim")
+    instagram.routes[FEED] = (200, feed(post("OLDPIN", -9999, pinned=True), post("C", 300), post("B", 200), post("OLD", -5)))
+    assert watch.check("nasa") == {"posts": ["B", "C"]}
+
+
+def test_requests_are_minimal_and_logged_in(instagram):
+    add()
+    watch.check("nasa")
+    watch.check("nasa")
+    # 계정 번호는 처음 한 번만 찾고, 그 뒤로는 확인할 때마다 목록 요청 한 번
+    assert instagram.paths() == [SEARCH, FEED, FEED]
+    h = instagram.headers[-1]
+    assert f"sessionid={SID}" in h["Cookie"] and h["X-CSRFToken"] == CSRF and h["X-IG-App-ID"] == watch.APP_ID
+
+
+def test_account_missing_from_search_is_found_on_its_profile_page(instagram):
+    instagram.routes[SEARCH] = (200, {"users": [{"user": {"pk": "1", "username": "nasa_fan"}}]})
+    instagram.routes["/nasa/"] = (200, '<script>{"profile_id":"77"}</script>')
+    instagram.routes[FEED] = (200, feed(post("A")))
+    add()
+    assert watch.check("nasa")["posts"] == ["A"]
+
+
+def test_photos_are_skipped_unless_asked_for(instagram):
+    posts = feed(post("PHOTO", 30, kind=1), post("VIDEO", 20), post("MIXED", 10, children=[1, 2]), post("ALBUM", 5, children=[1, 1]))
+    instagram.routes[FEED] = (200, posts)
+    add()
+    assert watch.check("nasa")["posts"] == ["MIXED", "VIDEO"]
+    # 나중에 '사진도 받기'를 켜도 이미 지나간 사진을 거슬러 받지는 않음
+    watch.action("update", '{"name": "nasa", "photos": true}')
+    assert watch.check("nasa")["posts"] == ["MIXED", "VIDEO"]
+    instagram.routes[FEED] = (200, feed(post("PHOTO2", 60, kind=1), *posts["items"]))
+    assert watch.check("nasa")["posts"] == ["MIXED", "VIDEO", "PHOTO2"]
+
+
+def test_turning_photos_off_drops_waiting_photo_posts(instagram):
+    add(photos=True)
+    instagram.routes[FEED] = (200, feed(post("VIDEO", 2), post("PHOTO", 1, kind=1)))
+    assert watch.check("nasa")["posts"] == ["PHOTO", "VIDEO"]
+    watch.action("update", '{"name": "nasa", "photos": false}')
+    assert watch.check("nasa")["posts"] == ["VIDEO"]
+
+
+def test_posts_already_saved_by_hand_are_not_saved_again(instagram):
+    igdl.record_saved("A", "nasa")
+    instagram.routes[FEED] = (200, feed(post("B", 20), post("A", 10)))
+    add()
+    assert watch.check("nasa")["posts"] == ["B"]
+
+
+def test_next_page_is_read_only_while_everything_is_new(instagram, clock):
+    pages = {"": feed(post("PIN", -99, pinned=True), post("D", 40), post("C", 30), cursor="p2"),
+             "p2": feed(post("B", 20), post("OLD", -1), cursor="p3"), "p3": feed(post("X", -9))}
+    instagram.routes[FEED] = lambda q: (200, pages[q.get("max_id", "")])
+    add()
+    assert watch.check("nasa")["posts"] == ["B", "C", "D"]
+    assert [q.get("max_id") for p, q in instagram.calls if p == FEED] == [None, "p2"]
+    assert clock.slept == [watch.PAGE_GAP]
+    instagram.calls.clear()
+    watch.check("nasa")
+    assert len(instagram.calls) == 1  # 이미 본 글이 나오므로 첫 쪽에서 끝
+
+
+def test_pages_are_capped(instagram):
+    n = iter(range(100))
+    instagram.routes[FEED] = lambda q: (200, feed(post(f"P{next(n)}", 50), cursor="more"))
+    add()
+    assert len(watch.check("nasa")["posts"]) == watch.MAX_PAGES
+
+
+def test_accounts_that_only_post_photos_stay_at_one_request(instagram):
+    instagram.routes[FEED] = (200, feed(*[post(f"P{i}", 50 - i, kind=1) for i in range(12)], cursor="more"))
+    add()
+    watch.check("nasa")
+    instagram.calls.clear()
+    assert watch.check("nasa")["posts"] == [] and len(instagram.calls) == 1
+
+
+# ---- 껐다 켜기 ------------------------------------------------------------------
+
+
+def test_off_account_is_not_requested(instagram):
+    add()
+    watch.action("toggle", '{"name": "nasa", "on": false}')
+    assert watch.begin() == [] and watch.check("nasa") == {"posts": []}
+    assert watch.plan()["active"] is False and instagram.calls == []
+
+
+@pytest.mark.parametrize("hours,expected", [(1, ["WHILE_OFF"]), (48, [])])
+def test_short_off_keeps_new_posts_long_off_starts_over(instagram, clock, hours, expected):
+    add()
+    watch.action("toggle", '{"name": "nasa", "on": false}')
+    instagram.routes[FEED] = (200, feed(post("WHILE_OFF", 60)))
+    clock.now += hours * 3600
+    watch.action("toggle", '{"name": "nasa", "on": true}')
+    assert watch.check("nasa")["posts"] == expected
+
+
+# ---- 멈춰야 하는 응답 --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reply,why", [
+    ((429, "Too many"), "limit"),
+    ((401, {"message": "Please wait a few minutes before you try again.", "require_login": True, "status": "fail"}), "limit"),
+    ((400, {"message": "feedback_required", "status": "fail"}), "limit"),
+    ((400, {"message": "checkpoint_required", "status": "fail"}), "verify"),
+    ((302, "", {"Location": "https://www.instagram.com/challenge/?next=/"}), "verify"),
+    ((302, "", {"Location": "https://www.instagram.com/accounts/login/?next=/api/"}), "login"),
+    ((403, {"message": "login_required", "status": "fail"}), "login"),
+    ((401, {"message": "", "require_login": True, "status": "fail"}), "login"),
+])
+def test_warning_responses_stop_everything_until_resumed(instagram, reply, why):
+    add()
+    add("esa")
+    instagram.routes[FEED] = reply
+    assert watch.begin() == ["nasa", "esa"]
+    assert watch.check("nasa")["stop"] is True
+    assert watch.end()["reason"] == watch.PAUSES[why][0]
+    assert watch.status()["paused"]["why"] == why
+
+    # 멈춘 뒤에는 어떤 경로로 불러도 요청이 나가지 않고, 같은 알림을 되풀이하지도 않음
+    instagram.calls.clear()
+    assert watch.begin() == [] and watch.end()["reason"] == ""
+    assert watch.check("esa") == {"posts": []} and instagram.calls == []
+
+    watch.action("resume")
+    instagram.routes[FEED] = (200, feed(post("A")))
+    assert watch.begin() == ["nasa", "esa"] and watch.check("nasa")["posts"] == ["A"]
+
+
+@pytest.mark.parametrize("reply,text", [
+    ((404, {"message": "", "status": "fail"}), "찾지 못했어요"),
+    ((400, {"message": "Not authorized to view user", "status": "fail"}), "비공개"),
+    ((200, feed(private=True)), "비공개"),
+    ((500, "oops"), "예상과 다른"),
+    ((200, "<html>"), "예상과 다른"),
+    ((200, {"status": "ok"}), "형식이 바뀐"),
+    ((200, {"items": [{"unknown": 1}], "status": "ok"}), "형식이 바뀐"),
+    ((200, {"items": [], "user": ["?"], "status": "ok"}), "예상치 못한"),
+])
+def test_other_failures_only_mark_that_account(instagram, reply, text):
+    add()
+    instagram.routes[FEED] = reply
+    r = watch.check("nasa")
+    assert r["posts"] == [] and text in r["error"] and not r.get("stop")
+    s = watch.status()
+    assert s["paused"] is None and text in s["accounts"][0]["error"]
+    instagram.routes[FEED] = (200, feed(post("A")))
+    watch.check("nasa")
+    assert watch.status()["accounts"][0]["error"] == ""  # 다시 되면 오류 표시가 사라짐
+
+
+def test_unknown_account(instagram):
+    instagram.routes[SEARCH] = (200, {"users": []})
+    add()
+    assert "찾지 못했어요" in watch.check("nasa")["error"]
+
+
+def test_no_connection_is_not_a_reason_to_pause(monkeypatch):
+    monkeypatch.setattr(watch, "BASE", "http://127.0.0.1:9")
+    add()
+    r = watch.check("nasa")
+    assert "연결하지 못했어요" in r["error"] and SID not in json.dumps(r)
+    assert watch.status()["paused"] is None and account()["checked"] == 0
+
+
+def test_one_odd_item_does_not_hide_the_others(instagram):
+    instagram.routes[FEED] = (200, feed({"ad": True}, post("../../x", 30), post("A", 20)))
+    add()
+    assert watch.check("nasa")["posts"] == ["A"]
+
+
+def test_without_login_nothing_is_requested(instagram):
+    igdl.clear_cookies()
+    add()
+    assert watch.begin() == [] and watch.check("nasa") == {"posts": []} and instagram.calls == []
+    assert watch.status()["login"] is False and watch.status()["paused"] is None
+
+
+def test_new_login_resumes_but_same_login_does_not(instagram):
+    add()
+    instagram.routes[FEED] = (429, "slow down")
+    watch.check("nasa")
+    # 둘러보기 화면은 열 때마다 같은 로그인을 다시 저장하므로, 그것만으로 풀리면 안 됨
+    assert json.loads(android_api.save_cookies(SID, CSRF))["ok"]
+    assert watch.status()["paused"]["why"] == "limit"
+    assert json.loads(android_api.save_cookies(SID.replace("1234", "9876"), CSRF))["ok"]
+    assert watch.status()["paused"] is None
+
+
+def test_login_again_works_even_if_the_cookie_file_is_broken(tmp_path):
+    igdl._stored_cookie_file().write_text("깨진 파일", encoding="utf-8")
+    assert json.loads(android_api.save_cookies(SID, CSRF)) == {"ok": True}
+    assert igdl.cookie_values()["sessionid"] == SID
+
+
+def test_wifi_only_is_the_default_and_can_be_changed():
+    assert watch.plan() == {"active": False, "wifi": True}
+    add()
+    watch.action("wifi", '{"on": false}')
+    assert watch.plan() == {"active": True, "wifi": False} and watch.status()["wifi"] is False
+
+
+# ---- 받은 결과 -------------------------------------------------------------------
+
+
+def test_target_follows_settings_changed_while_saving():
+    add(album="우주", folder="dcim")
+    assert watch.target("nasa") == {"album": "우주", "folder": "dcim", "photos": False}
+    watch.action("update", '{"name": "nasa", "album": "달", "photos": true}')
+    assert watch.target("nasa") == {"album": "달", "folder": "auto", "photos": True}
+
+
+@pytest.mark.parametrize("stop", [
+    lambda: watch.action("toggle", '{"name": "nasa", "on": false}'),
+    lambda: watch.action("remove", '{"name": "nasa"}'),
+    lambda: watch.saved("nasa", "A", False, 429),
+    igdl.clear_cookies,
+], ids=["off", "removed", "paused", "logged-out"])
+def test_nothing_more_is_saved_once_stopped(stop):
+    add()
+    stop()
+    assert watch.target("nasa") == {}
+
+
+def test_saved_posts_leave_the_queue(instagram, clock):
+    instagram.routes[FEED] = (200, feed(post("B", 20), post("A", 10)))
+    add()
+    watch.check("nasa")
+    clock.now += 100
+    assert watch.saved("nasa", "A", True) == {"stop": False, "gave_up": False}
+    assert watch.check("nasa")["posts"] == ["B"]
+    assert watch.status()["accounts"][0]["saved_at"] == START + 100
+
+
+def test_failed_post_is_retried_then_given_up(instagram):
+    instagram.routes[FEED] = (200, feed(post("A")))
+    add()
+    for last in (False, False, True):
+        assert watch.check("nasa")["posts"] == ["A"]
+        assert watch.saved("nasa", "A", False, 404) == {"stop": False, "gave_up": last}
+    assert watch.check("nasa")["posts"] == []
+
+
+def test_rate_limit_while_saving_pauses_but_keeps_the_post(instagram):
+    instagram.routes[FEED] = (200, feed(post("A")))
+    add()
+    watch.begin()
+    watch.check("nasa")
+    assert watch.saved("nasa", "A", False, 429)["stop"] is True
+    assert watch.status()["paused"]["why"] == "limit"
+    watch.action("resume")
+    assert watch.check("nasa")["posts"] == ["A"]
+
+
+def test_login_error_on_one_post_ends_the_run_without_pausing(instagram):
+    # 목록은 보이는데 글 하나만 401이면 그 글의 문제일 수 있음. 진짜 로그인 문제면 다음 목록 요청에서 드러남
+    instagram.routes[FEED] = (200, feed(post("A")))
+    add()
+    watch.check("nasa")
+    assert watch.saved("nasa", "A", False, 401)["stop"] is True
+    assert watch.status()["paused"] is None
+
+
+def test_result_for_an_account_removed_meanwhile_is_ignored(instagram):
+    instagram.routes[FEED] = (200, feed(post("A")))
+    add()
+    watch.check("nasa")
+    watch.action("remove", '{"name": "nasa"}')
+    assert watch.saved("nasa", "A", True) == {"stop": False, "gave_up": False}
+
+
+# ---- 순서, 지금 확인, 저장 파일 -------------------------------------------------------
+
+
+def test_accounts_not_reached_last_time_go_first(instagram, clock):
+    add()
+    add("esa")
+    clock.now += 100
+    watch.check("nasa")
+    assert watch.begin() == ["esa", "nasa"]
+
+
+def test_check_now_waits_ten_minutes(instagram, clock):
+    add()
+    assert watch.wait_reason() == {"reason": "", "wifi": True}
+    watch.check("nasa")
+    assert "10분 뒤" in watch.wait_reason()["reason"]
+    clock.now += 9 * 60 + 30
+    assert "1분 뒤" in watch.wait_reason()["reason"]
+    clock.now += 30
+    assert watch.wait_reason()["reason"] == ""
+    watch.begin()
+    assert "이미" in watch.wait_reason()["reason"]
+    watch.end()
+    igdl.clear_cookies()
+    assert "로그인" in watch.wait_reason()["reason"]
+
+
+def test_broken_or_older_state_file_is_tolerated(tmp_path):
+    path = tmp_path / "data" / "watch.json"
+    path.write_text("{broken", encoding="utf-8")
+    assert watch.status()["accounts"] == []
+    path.write_text('{"accounts": [{"name": "nasa", "album": "우주"}, "x", {}]}', encoding="utf-8")
+    [a] = watch.status()["accounts"]
+    assert (a["name"], a["album"], a["on"], a["photos"]) == ("nasa", "우주", True, False)
+
+
+def test_status_through_the_app_entry_points_hides_cookies(instagram):
+    r = json.loads(android_api.watch_call("action", "add", '{"name": "nasa"}'))
+    assert r["ok"] and r["name"] == "nasa"
+    status, ctype, body = android_api.handle("GET", "/api/watch", "")
+    assert (status, ctype) == (200, "application/json") and json.loads(body)["accounts"][0]["name"] == "nasa"
+    assert SID.encode() not in body and CSRF.encode() not in body
+
+
+def test_failed_check_appears_in_diagnosis_log(instagram, monkeypatch):
+    monkeypatch.setattr(android_api, "_ERRORS", [])
+    instagram.routes[FEED] = (429, "slow down")
+    add()
+    android_api.watch_call("check", "nasa")
+    [e] = android_api._ERRORS
+    assert e["where"] == "자동 저장" and "HTTP 429" in e["detail"] and SID not in json.dumps(e)
+
+
+# ---- 영상만 받기 -----------------------------------------------------------------
+
+
+def test_videos_only_leaves_photos_out(fake_instagram, tmp_path):
+    r = json.loads(android_api.save("https://www.instagram.com/p/CAR1/", 0, str(tmp_path), True, True))
+    assert [f["name"] for f in r["files"]] == ["CAR1_01.mp4"]
+
+
+def test_videos_only_on_a_photo_post_is_an_error_without_leftovers(fake_instagram, tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    r = json.loads(android_api.save("https://www.instagram.com/p/IMG1/", 0, str(cache), True, True))
+    assert r["status"] == 404 and "영상" in r["error"] and list(cache.iterdir()) == []

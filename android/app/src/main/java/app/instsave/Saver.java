@@ -20,7 +20,20 @@ import java.io.OutputStream;
 
 /** 게시물을 받아(파이썬) 갤러리에 저장(MediaStore)합니다. 화면과 무관해서 서비스에서 돌립니다. */
 final class Saver {
-    static final String GALLERY_FOLDER = "InstaSave";
+    /** 갤러리의 어디에 저장할지. 갤러리 앱은 폴더 이름을 앨범 이름으로 보여 줍니다. */
+    static final class Target {
+        static final Target DEFAULT = new Target("auto", "InstaSave", false);
+
+        final String folder;      // watch.py의 FOLDERS: auto(Movies·Pictures), dcim, download
+        final String album;
+        final boolean videosOnly; // 사진은 빼고 영상만
+
+        Target(String folder, String album, boolean videosOnly) {
+            this.folder = folder;
+            this.album = album;
+            this.videosOnly = videosOnly;
+        }
+    }
 
     static final class Result {
         final boolean ok;
@@ -73,10 +86,15 @@ final class Saver {
      * 블로킹 호출이라 백그라운드 스레드에서 부르세요.
      */
     static Result save(Context context, String url, int index, boolean skipSaved) {
+        return save(context, url, index, skipSaved, Target.DEFAULT);
+    }
+
+    static Result save(Context context, String url, int index, boolean skipSaved, Target target) {
         File dir = null;
         try {
             PyObject api = PyHost.api(context);
-            String json = api.callAttr("save", url, index, context.getCacheDir().getAbsolutePath(), skipSaved).toString();
+            String json = api.callAttr("save", url, index, context.getCacheDir().getAbsolutePath(), skipSaved,
+                    target.videosOnly).toString();
             JSONObject o = new JSONObject(json);
             if (o.optBoolean("skipped")) {
                 return Result.skipped();
@@ -93,7 +111,7 @@ final class Saver {
             for (int i = 0; i < files.length(); i++) {
                 JSONObject f = files.getJSONObject(i);
                 String mime = f.getString("mime");
-                last = saveToGallery(context, new File(f.getString("path")), f.getString("name"), mime);
+                last = saveToGallery(context, new File(f.getString("path")), f.getString("name"), mime, target);
                 lastMime = mime;
                 if (first == null) {
                     first = last;
@@ -125,16 +143,24 @@ final class Saver {
     }
 
     /** Android 10+ MediaStore: 저장소 권한 없이 갤러리(사진/동영상)에 저장합니다. */
-    private static Uri saveToGallery(Context context, File file, String displayName, String mime) throws IOException {
+    private static Uri saveToGallery(Context context, File file, String displayName, String mime, Target target)
+            throws IOException {
         boolean video = mime.startsWith("video/");
         Uri collection = video
                 ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 : MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        String folder = video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES;
+        if (target.folder.equals("dcim")) {
+            folder = Environment.DIRECTORY_DCIM;
+        } else if (target.folder.equals("download")) {
+            // Download 폴더에는 이 목록으로만 넣을 수 있습니다. 갤러리에는 똑같이 앨범으로 보입니다.
+            collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            folder = Environment.DIRECTORY_DOWNLOADS;
+        }
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
         values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                (video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES) + "/" + GALLERY_FOLDER);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, folder + "/" + target.album);
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
 
         ContentResolver resolver = context.getContentResolver();

@@ -1,9 +1,7 @@
 package app.instsave;
 
 import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -65,8 +63,6 @@ public class SaveService extends Service {
     private static final Map<Integer, Batch> BATCHES = new ConcurrentHashMap<>();
     private static final AtomicInteger NEXT_BATCH = new AtomicInteger(1);
 
-    private static final String CH_PROGRESS = "saving";
-    private static final String CH_DONE = "done";
     private static final int FGS_ID = 1;
     private static final long WAKE_LOCK_MS = 10 * 60 * 1000L;
     private static final int GAP_MIN_MS = 3000;
@@ -109,9 +105,7 @@ public class SaveService extends Service {
     public void onCreate() {
         super.onCreate();
         worker = Executors.newSingleThreadExecutor();
-        nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(CH_PROGRESS, "저장 중", NotificationManager.IMPORTANCE_LOW));
-        nm.createNotificationChannel(new NotificationChannel(CH_DONE, "저장 완료", NotificationManager.IMPORTANCE_DEFAULT));
+        nm = Notifications.manager(this);
     }
 
     @Override
@@ -160,7 +154,8 @@ public class SaveService extends Service {
                 l.onResult(id, r.ok, r.message, r.detail);
             }
             if (!appVisible) {
-                notifyDone(100 + id, r.ok ? "저장 완료" : "저장 실패", r.message, r.ok, r.lastUri, r.lastMime);
+                Notifications.show(this, Notifications.CH_DONE, 100 + id, r.ok ? "저장 완료" : "저장 실패", r.message, r.ok,
+                        r.lastUri, r.lastMime);
             }
         }
 
@@ -247,7 +242,8 @@ public class SaveService extends Service {
         if (finished) {
             BATCHES.remove(batch);
             if (!appVisible) {
-                notifyDone(5000 + batch, stopped ? "저장을 멈췄어요" : "저장 완료", message, saved > 0, b.lastUri, b.lastMime);
+                Notifications.show(this, Notifications.CH_DONE, 5000 + batch, stopped ? "저장을 멈췄어요" : "저장 완료", message,
+                        saved > 0, b.lastUri, b.lastMime);
             }
         }
     }
@@ -267,39 +263,14 @@ public class SaveService extends Service {
     private Notification progressNotification() {
         int total = Math.max(sessionTotal.get(), 1);
         String text = total > 1 ? "저장 중이에요… (" + sessionDone.get() + "/" + total + ")" : "저장 중이에요…";
-        return new Notification.Builder(this, CH_PROGRESS)
+        return new Notification.Builder(this, Notifications.CH_PROGRESS)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle("인스타 저장")
                 .setContentText(text)
                 .setProgress(total, Math.min(sessionDone.get(), total), total <= 1)
                 .setOngoing(true)
-                .setContentIntent(openAppIntent())
+                .setContentIntent(Notifications.openApp(this))
                 .build();
-    }
-
-    private void notifyDone(int notificationId, String title, String message, boolean ok, Uri uri, String mime) {
-        PendingIntent target = openAppIntent();
-        if (ok && uri != null && mime != null) {
-            // 알림을 누르면 방금 저장한 사진/영상을 엽니다.
-            Intent view = new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, mime)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            target = PendingIntent.getActivity(this, notificationId, view, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        }
-        Notification n = new Notification.Builder(this, CH_DONE)
-                .setSmallIcon(ok ? android.R.drawable.stat_sys_download_done : android.R.drawable.stat_notify_error)
-                .setContentTitle(title)
-                .setContentText(message)
-                .setStyle(new Notification.BigTextStyle().bigText(message))
-                .setAutoCancel(true)
-                .setContentIntent(target)
-                .build();
-        nm.notify(notificationId, n);
-    }
-
-    private PendingIntent openAppIntent() {
-        Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-        return PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     @Override

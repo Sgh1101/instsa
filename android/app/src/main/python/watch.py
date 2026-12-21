@@ -1,0 +1,478 @@
+"""자동 저장: 정해 둔 계정에 새 글이 올라왔는지 확인하고, 받을 글의 목록을 관리합니다(안드로이드 앱 전용).
+
+순서를 돌리고 갤러리에 넣는 일은 자바(WatchJobService)가 하고, 여기서는 무엇을 받을지와 언제 멈출지를 정합니다.
+
+새 글 목록은 인스타그램의 비공개 API로만 볼 수 있어서, 로그인한 계정이 제한될 위험이 있습니다. 그래서
+- 계정마다 보통 요청 한 번(목록 첫 쪽)만 보내고,
+- 요청 제한·로그인·본인 확인 요구가 나오면 전체를 멈춥니다. 사용자가 다시 시작하기 전에는 아무 요청도 보내지 않습니다.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import re
+import threading
+import time
+import unicodedata
+from contextlib import contextmanager
+from urllib.parse import urlparse
+
+import requests
+
+import igdl
+from igdl import IgError
+
+BASE = "https://www.instagram.com"
+APP_ID = "936619743392459"  # 인스타그램 웹이 쓰는 앱 번호(yt-dlp와 같은 값)
+
+MAX_ACCOUNTS = 5
+PAGE_SIZE = 12
+MAX_PAGES = 3  # 한 번에 넘겨 볼 목록 쪽수. 보통은 첫 쪽에서 끝납니다.
+PAGE_GAP = 3  # 쪽 사이에 쉬는 시간(초)
+MAX_TRIES = 3  # 이만큼 실패한 글은 포기합니다.
+KEEP_SEEN = 200  # 계정마다 기억할 '이미 본 글' 수
+OFF_GRACE = 24 * 3600  # 이보다 오래 꺼 두었다가 켜면, 켠 뒤에 올라온 글만 받습니다.
+MANUAL_GAP = 10 * 60  # '지금 확인'을 다시 누를 수 있기까지의 시간(초)
+
+FOLDERS = ("auto", "dcim", "download")  # Movies·Pictures / DCIM / Download
+
+NOT_FOUND = "계정을 찾지 못했어요. 이름을 확인해 주세요."
+PRIVATE = "비공개 계정이에요. 로그인한 계정으로 팔로우하면 받을 수 있어요."
+
+# 멈춘 이유(알림에도 씀), 다시 시작하는 방법, 버튼 이름
+PAUSES = {
+    "login": ("인스타그램 로그인이 풀렸어요.", "부계정으로 다시 로그인하면 이어서 받아요.", "로그인"),
+    "limit": ("인스타그램이 요청을 제한했어요.", "하루쯤 쉬었다가 다시 시작하는 편이 안전해요.", "다시 시작"),
+    "verify": ("인스타그램이 본인 확인을 요청했어요.", "인스타그램 앱에서 확인을 마친 뒤 다시 시작해 주세요.", "다시 시작"),
+}
+
+# 계정 하나의 기록
+_ACCOUNT = {
+    "name": "", "id": "", "album": "", "folder": FOLDERS[0], "photos": False, "on": True,
+    "start": 0,  # 이 시각 뒤에 올라온 글만 받습니다
+    "off_at": 0, "checked": 0, "saved_at": 0, "error": "",
+    "queue": [],  # 아직 받지 못한 새 글: {"code", "video", "tries"}
+    "seen": [],  # 이미 살펴본 글의 코드(받았든 안 받았든)
+}
+
+_LOCK = threading.Lock()
+_running = False
+_paused_before = False  # 이번 확인을 시작할 때 이미 멈춰 있었는가(같은 알림을 되풀이하지 않으려고)
+_removed = None  # 방금 지운 계정과 그 자리('되돌리기'용)
+
+
+class FieldError(IgError):
+    """입력칸 하나에 대한 오류. 화면이 그 칸 바로 아래에 보여 줍니다."""
+
+    def __init__(self, field: str, message: str):
+        super().__init__(message)
+        self.field = field
+
+
+class Pause(Exception):
+    """더 요청하면 계정이 위험해지는 응답. 자동 저장 전체를 멈춥니다."""
+
+    def __init__(self, reason: str, detail: str):
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
+
+
+# ---- 상태(watch.json) --------------------------------------------------------
+
+
+def _path():
+    return igdl.data_dir() / "watch.json"
+
+
+def _load() -> dict:
+    try:
+        d = json.loads(_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict) or not isinstance(d.get("accounts"), list):
+        d = {"accounts": []}
+    # 다음 버전에서 항목이 늘어도 예전 파일을 그대로 읽을 수 있게 기본값을 채웁니다.
+    accounts = [copy.deepcopy(_ACCOUNT) | a for a in d["accounts"] if isinstance(a, dict) and a.get("name")]
+    return {"accounts": accounts, "wifi": bool(d.get("wifi", True)), "paused": d.get("paused") or ""}
+
+
+@contextmanager
+def _edit():
+    """상태를 읽어서 고치고 저장합니다. 인스타그램에 요청하는 동안에는 잡고 있지 마세요."""
+    with _LOCK:
+        state = _load()
+        yield state
+        igdl.write_private_json(_path(), state)
+
+
+def _find(state: dict, name: str) -> dict | None:
+    return next((a for a in state["accounts"] if a["name"] == name), None)
+
+
+def _logged_in() -> bool:
+    return bool(igdl.cookies_status()["configured"])
+
+
+def status() -> dict:
+    """화면에 보여 줄 상태."""
+    state = _load()
+    shown = ("name", "album", "folder", "photos", "on", "error", "saved_at")
+    pause = PAUSES.get(state["paused"])
+    return {
+        "accounts": [{k: a[k] for k in shown} for a in state["accounts"]],
+        "max": MAX_ACCOUNTS,
+        "wifi": state["wifi"],
+        "login": _logged_in(),
+        "running": _running,
+        "checked": max((a["checked"] for a in state["accounts"]), default=0),
+        "paused": {"why": state["paused"], "reason": pause[0], "advice": pause[1], "button": pause[2]} if pause else None,
+    }
+
+
+# ---- 설정 바꾸기 ---------------------------------------------------------------
+
+_NAME_RE = re.compile(r"[a-z0-9_.]{1,30}")
+_LINK_RE = re.compile(r"(?:https?://)?(?:www\.|m\.)?instagram\.com/\S*", re.IGNORECASE)
+_NOT_ACCOUNTS = {"p", "reel", "reels", "tv", "explore", "stories", "accounts", "direct", "about", "web", "api"}
+_ALBUM_BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+
+
+def parse_name(text: str) -> str:
+    """계정 이름, @이름, 프로필 링크(공유 문구 속 링크 포함) → 소문자 계정 이름."""
+    text = (text or "").strip()
+    link = _LINK_RE.search(text)
+    if link:
+        url = link[0] if "://" in link[0] else "https://" + link[0]
+        name = urlparse(url).path.strip("/").split("/")[0].lower()
+        if not name or name in _NOT_ACCOUNTS:
+            raise FieldError("name", "게시물이 아니라 프로필 링크를 넣어 주세요.")
+    else:
+        name = text.removeprefix("@").lower()
+    if not _NAME_RE.fullmatch(name) or name in _NOT_ACCOUNTS or not name.strip("."):
+        raise FieldError("name", "계정 이름은 영어, 숫자, 밑줄(_), 마침표(.)로 적어 주세요.")
+    return name
+
+
+def clean_album(text: str, default: str) -> str:
+    """앨범(=폴더) 이름. 비워 두면 계정 이름을 씁니다."""
+    album = unicodedata.normalize("NFC", " ".join((text or "").split())).rstrip(".")
+    album = album or default.strip(".")
+    if _ALBUM_BAD.search(album):
+        raise FieldError("album", '앨범 이름에서 \\ / : * ? " < > | 기호를 빼 주세요.')
+    if album.startswith("."):
+        raise FieldError("album", "앨범 이름은 마침표가 아닌 글자로 시작해 주세요.")
+    if len(album) > 40:
+        raise FieldError("album", "앨범 이름은 40자까지 쓸 수 있어요.")
+    return album
+
+
+def _options(args: dict, name: str) -> dict:
+    folder = args.get("folder")
+    return {
+        "album": clean_album(args.get("album"), name),
+        "folder": folder if folder in FOLDERS else FOLDERS[0],
+        "photos": bool(args.get("photos")),
+    }
+
+
+def _add(args: dict) -> dict:
+    name = parse_name(args.get("name"))
+    options = _options(args, name)
+    with _edit() as state:
+        if _find(state, name):
+            raise FieldError("name", "이미 자동 저장하고 있는 계정이에요.")
+        if len(state["accounts"]) >= MAX_ACCOUNTS:
+            raise FieldError("name", f"계정은 {MAX_ACCOUNTS}개까지 넣을 수 있어요. 하나를 빼고 추가해 주세요.")
+        state["accounts"].append(copy.deepcopy(_ACCOUNT) | {"name": name, "start": int(time.time()), **options})
+    return {"name": name}
+
+
+def _existing(state: dict, args: dict) -> dict:
+    account = _find(state, args.get("name"))
+    if account is None:
+        raise IgError("목록에 없는 계정이에요.", 404)
+    return account
+
+
+def _update(args: dict) -> None:
+    with _edit() as state:
+        account = _existing(state, args)
+        account.update(_options(args, account["name"]))
+        if not account["photos"]:  # 사진을 끄면, 기다리던 사진 글도 받지 않습니다
+            account["queue"] = [q for q in account["queue"] if q["video"]]
+
+
+def _toggle(args: dict) -> None:
+    now = int(time.time())
+    with _edit() as state:
+        account = _existing(state, args)
+        on = bool(args.get("on"))
+        if on and not account["on"] and now - account["off_at"] > OFF_GRACE:
+            # 오래 꺼 두었으면 그동안 쌓인 글을 한꺼번에 받지 않습니다. 실수로 껐다 켠 정도면 이어서 받습니다.
+            account.update(start=now, queue=[])
+        if account["on"] and not on:
+            account["off_at"] = now
+        account["on"] = on
+
+
+def _remove(args: dict) -> None:
+    global _removed
+    with _edit() as state:
+        account = _existing(state, args)
+        _removed = (state["accounts"].index(account), account)
+        state["accounts"].remove(account)
+
+
+def _undo_remove(args: dict) -> None:
+    global _removed
+    with _edit() as state:
+        if _removed and not _find(state, _removed[1]["name"]) and len(state["accounts"]) < MAX_ACCOUNTS:
+            state["accounts"].insert(*_removed)
+        _removed = None
+
+
+def _set_wifi(args: dict) -> None:
+    with _edit() as state:
+        state["wifi"] = bool(args.get("on"))
+
+
+def _resume(args: dict) -> None:
+    with _edit() as state:
+        state["paused"] = ""
+
+
+_ACTIONS = {"add": _add, "update": _update, "toggle": _toggle, "remove": _remove, "undo_remove": _undo_remove,
+            "wifi": _set_wifi, "resume": _resume}
+
+
+def action(kind: str, args_json: str = "{}") -> dict:
+    """화면의 설정 변경. {"ok", "state"}에, 실패하면 "error"와 "field"(문제가 있는 입력칸)를 더해 돌려줍니다."""
+    try:
+        extra = _ACTIONS[kind](json.loads(args_json or "{}")) or {}
+        return {"ok": True, **extra, "state": status()}
+    except IgError as e:
+        return {"ok": False, "error": e.message, "field": getattr(e, "field", ""), "state": status()}
+
+
+# ---- 확인하기(WatchJobService가 순서대로 부름) -----------------------------------------
+
+
+def plan() -> dict:
+    """주기 확인을 걸어 둘 필요가 있는지와 네트워크 조건."""
+    state = _load()
+    return {"active": any(a["on"] for a in state["accounts"]), "wifi": state["wifi"]}
+
+
+def wait_reason() -> dict:
+    """'지금 확인'을 지금 할 수 없는 이유. 할 수 있으면 빈 문자열."""
+    state = _load()
+    left = max((a["checked"] for a in state["accounts"]), default=0) + MANUAL_GAP - time.time()
+    if _running:
+        reason = "이미 확인하고 있어요."
+    elif not _logged_in():
+        reason = "먼저 인스타그램에 로그인해 주세요."
+    elif state["paused"]:
+        reason = "멈춘 자동 저장을 먼저 다시 시작해 주세요."
+    elif not any(a["on"] for a in state["accounts"]):
+        reason = "켜 둔 계정이 없어요."
+    elif 0 < left <= MANUAL_GAP:
+        reason = f"방금 확인했어요. {math.ceil(left / 60)}분 뒤에 다시 확인할 수 있어요."
+    else:
+        reason = ""
+    return {"reason": reason, "wifi": state["wifi"]}
+
+
+def begin() -> list[str]:
+    """이번에 확인할 계정들. 멈춰 있거나 로그인이 없으면 비어 있습니다."""
+    global _running, _paused_before
+    state = _load()
+    _running = True
+    _paused_before = bool(state["paused"])
+    if _paused_before or not _logged_in():
+        return []
+    # 지난번에 시간이 모자라 못 본 계정이 있으면 먼저 봅니다.
+    return [a["name"] for a in sorted(state["accounts"], key=lambda a: a["checked"]) if a["on"]]
+
+
+def end() -> dict:
+    """확인을 끝냅니다. 이번에 새로 멈췄으면 그 이유를 돌려줍니다."""
+    global _running
+    _running = False
+    pause = PAUSES.get(_load()["paused"])
+    return {"reason": pause[0] if pause and not _paused_before else ""}
+
+
+def _ready(name: str) -> dict | None:
+    """지금 요청을 보내도 되는 계정이면 그 기록. 끄거나 뺐거나, 전체가 멈췄거나, 로그인이 없으면 None."""
+    state = _load()
+    account = _find(state, name)
+    return account if account and account["on"] and not state["paused"] and _logged_in() else None
+
+
+def check(name: str) -> dict:
+    """계정 하나에 새 글이 있는지 보고 받을 글을 돌려줍니다. {"posts": [코드]}에, 실패하면 "error", 전체를 멈췄으면 "stop"."""
+    account = _ready(name)
+    if account is None:
+        return {"posts": []}
+    try:
+        try:
+            user_id = account["id"] or _user_id(name)
+            found = _new_posts(user_id, account)
+        except (Pause, IgError):
+            raise
+        except Exception as e:  # 한 계정의 뜻밖의 응답 때문에 다른 계정까지 못 보는 일이 없게
+            raise IgError("확인하다가 예상치 못한 오류가 났어요.", 500, f"{type(e).__name__}: {e}") from e
+    except Pause as e:
+        with _edit() as state:
+            state["paused"] = e.reason
+        return {"stop": True, "posts": [], "error": PAUSES[e.reason][0], "detail": e.detail}
+    except IgError as e:
+        with _edit() as state:
+            if current := _find(state, name):
+                current["error"] = e.message
+        return {"posts": [], "error": e.message, "detail": e.detail}
+
+    with _edit() as state:
+        current = _find(state, name)
+        if current is None:  # 확인하는 사이에 목록에서 뺐음
+            return {"posts": []}
+        for post in found:
+            if post["code"] in current["seen"]:
+                continue
+            current["seen"].append(post["code"])
+            if (post["video"] or current["photos"]) and not igdl.is_saved(post["code"]):
+                current["queue"].append({"code": post["code"], "video": post["video"], "tries": 0})
+        current.update(id=user_id, checked=int(time.time()), error="", seen=current["seen"][-KEEP_SEEN:])
+        return {"posts": [q["code"] for q in current["queue"]]}
+
+
+def target(name: str) -> dict:
+    """글을 받기 직전에 부릅니다. 저장할 곳을 돌려주고, 그사이 계정을 끄거나 뺐으면 비어 있습니다."""
+    account = _ready(name)
+    return {k: account[k] for k in ("album", "folder", "photos")} if account else {}
+
+
+def saved(name: str, code: str, ok: bool, code_status: int = 0) -> dict:
+    """글 하나를 받은 결과를 기록합니다. {"stop": 이번 확인을 여기서 끝낼지, "gave_up": 이 글을 포기했는지}"""
+    gave_up = False
+    with _edit() as state:
+        if code_status == 429:
+            state["paused"] = "limit"
+        account = _find(state, name)
+        entry = next((q for q in account["queue"] if q["code"] == code), None) if account else None
+        if entry and ok:
+            account["queue"].remove(entry)
+            account.update(saved_at=int(time.time()), error="")
+        elif entry:
+            entry["tries"] += 1
+            gave_up = entry["tries"] >= MAX_TRIES
+            if gave_up:
+                account["queue"].remove(entry)
+            account["error"] = "받지 못한 새 게시물이 있어요." if gave_up else "새 게시물을 받지 못했어요. 다음 확인 때 다시 받아요."
+    # 401은 그 글만의 문제일 수 있어 전체를 멈추지는 않고 이번 확인만 끝냅니다.
+    # 정말 로그인이 풀렸다면 다음 확인의 첫 요청(목록)에서 드러나 그때 멈춥니다.
+    return {"stop": code_status in (401, 429), "gave_up": gave_up}
+
+
+# ---- 인스타그램에 묻기 ------------------------------------------------------------
+
+
+def _user_id(name: str) -> str:
+    """계정 이름 → 번호. 계정마다 처음 한 번만 부릅니다(이름이 바뀌어도 번호는 그대로)."""
+    for row in _get("/web/search/topsearch/", {"query": name}).get("users") or []:
+        user = row.get("user") or {}
+        found = str(user.get("pk") or user.get("id") or "")
+        if str(user.get("username", "")).lower() == name and found.isdigit():
+            return found
+    # 검색에 안 나오는 계정은 프로필 페이지에서 찾습니다.
+    m = re.search(r'"profile_id":"(\d+)"', _get(f"/{name}/", html=True))
+    if not m:
+        raise IgError(NOT_FOUND, 404)
+    return m[1]
+
+
+def _new_posts(user_id: str, account: dict) -> list[dict]:
+    """시작 시각 뒤에 올라왔고 아직 살펴보지 않은 글(오래된 것부터)."""
+    seen = set(account["seen"])
+    found: dict[str, dict] = {}
+    cursor = ""
+    for page in range(MAX_PAGES):
+        if page:
+            time.sleep(PAGE_GAP)
+        data = _get(f"/api/v1/feed/user/{user_id}/", {"count": PAGE_SIZE, **({"max_id": cursor} if cursor else {})})
+        items = data.get("items")
+        posts = [p for p in map(_post, items) if p] if isinstance(items, list) else []
+        if not posts and (items or items is None):
+            raise IgError("인스타그램 응답 형식이 바뀐 것 같아요. 앱 업데이트가 필요해요.", 502, f"항목: {sorted(data)[:20]}")
+        if not posts and (data.get("user") or {}).get("is_private"):
+            raise IgError(PRIVATE, 403)
+        new = {p["code"]: p for p in posts if p["time"] > account["start"] and p["code"] not in seen}
+        found.update(new)
+        # 새 글이 아닌 것이 나오면 그 뒤는 볼 필요가 없습니다. 맨 앞에 고정한 글은 날짜 순서가 아니라서 빼고 봅니다.
+        reached_old = any(p["code"] not in new for p in posts if not p["pinned"])
+        cursor = data.get("next_max_id") or ""
+        if reached_old or not cursor or not data.get("more_available"):
+            break
+    return sorted(found.values(), key=lambda p: p["time"])
+
+
+def _post(item) -> dict | None:
+    """목록의 글 하나에서 필요한 것만. 모르는 모양이면 None."""
+    try:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", item["code"]):  # 주소와 파일 이름에 쓰입니다
+            return None
+        media = item.get("carousel_media") or [item]
+        return {
+            "code": item["code"],
+            "time": int(item["taken_at"]),
+            "video": any(m.get("media_type") == 2 for m in media),  # 1: 사진, 2: 영상, 8: 여러 장
+            "pinned": bool(item.get("timeline_pinned_user_ids")),
+        }
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def _get(path: str, params: dict | None = None, html: bool = False):
+    """로그인한 계정으로 GET 한 번. 멈춰야 하는 응답이면 Pause, 그 밖의 실패는 IgError."""
+    cookies = igdl.cookie_values()
+    headers = {
+        "User-Agent": igdl.USER_AGENT,
+        "Accept-Language": "en-US,en;q=0.9",  # 오류 문구를 영어로 받아 원인을 구분합니다
+        "Referer": BASE + "/",
+        "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items()),
+    }
+    if html:
+        headers["Accept"] = "text/html"
+    else:
+        headers |= {"Accept": "*/*", "X-IG-App-ID": APP_ID, "X-CSRFToken": cookies.get("csrftoken", ""),
+                    "X-Requested-With": "XMLHttpRequest"}
+    try:
+        r = requests.get(BASE + path, params=params, headers=headers, timeout=20, allow_redirects=False)
+    except requests.RequestException as e:
+        raise IgError("인스타그램에 연결하지 못했어요.", 503, f"{type(e).__name__}: {e}") from e
+
+    try:
+        data = None if html else r.json()
+    except ValueError:
+        data = None
+    message = str(data.get("message") or "") if isinstance(data, dict) else ""
+    moved_to = urlparse(r.headers.get("Location", "")).path
+    detail = f"HTTP {r.status_code} {path} {message or moved_to}".strip()
+    hint = f"{message} {moved_to}".lower()
+    if r.status_code == 429 or "few minutes" in hint or "feedback_required" in hint:
+        raise Pause("limit", detail)
+    if any(k in hint for k in ("challenge", "checkpoint", "suspended")):
+        raise Pause("verify", detail)
+    if "not authorized" in hint:
+        raise IgError(PRIVATE, 403, detail)
+    if r.status_code in (401, 403) or "login" in hint:
+        raise Pause("login", detail)
+    if r.status_code == 404:
+        raise IgError(NOT_FOUND, 404, detail)
+    if r.status_code == 200 and html:
+        return r.text
+    if r.status_code != 200 or not isinstance(data, dict) or data.get("status") == "fail":
+        raise IgError("인스타그램이 예상과 다른 응답을 보냈어요.", 502, detail)
+    return data

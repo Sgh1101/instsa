@@ -24,6 +24,7 @@ public class LoginActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView web;
     private boolean done;
+    private String previous; // 이 화면을 열기 전의 로그인. 로그인하지 않고 돌아가면 되돌려 놓습니다
 
     private final Runnable poll = new Runnable() {
         @Override
@@ -51,9 +52,14 @@ public class LoginActivity extends Activity {
         cm.setAcceptThirdPartyCookies(web, true);
 
         web.setWebViewClient(new WebViewClient());
-        web.loadUrl(SITE + "/accounts/login/");
-        // 로그인 뒤 화면 전환은 페이지 새로고침 없이 일어나서, 주기적으로 쿠키를 확인합니다.
-        handler.postDelayed(poll, 1500);
+        // 예전 로그인이 남아 있으면 로그인 화면이 뜨기도 전에 그 계정이 다시 저장되어, 다른 계정으로 바꿀 수 없습니다.
+        previous = cm.getCookie(SITE);
+        cm.removeAllCookies(removed -> {
+            if (done) return;
+            web.loadUrl(SITE + "/accounts/login/");
+            // 로그인 뒤 화면 전환은 페이지 새로고침 없이 일어나서, 주기적으로 쿠키를 확인합니다.
+            handler.postDelayed(poll, 1500);
+        });
     }
 
     private void check() {
@@ -111,6 +117,13 @@ public class LoginActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (!done && previous != null) {
+            for (String cookie : previous.split(";")) {
+                CookieManager.getInstance().setCookie(SITE,
+                        cookie.trim() + "; Domain=.instagram.com; Path=/; Max-Age=31536000; Secure");
+            }
+            CookieManager.getInstance().flush();
+        }
         done = true;
         handler.removeCallbacks(poll);
         if (web != null) {

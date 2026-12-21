@@ -32,6 +32,13 @@ def _igdl():
     return _lib
 
 
+def _watch():
+    _igdl()  # 안드로이드용 설정을 먼저 적용
+    import watch
+
+    return watch
+
+
 def init(data_dir):
     os.makedirs(data_dir, mode=0o700, exist_ok=True)
     os.environ["IGDL_DATA_DIR"] = data_dir
@@ -74,6 +81,8 @@ def handle(method, path, query):
         if method == "GET" and path.startswith("/api/thumbs/"):
             data, ctype = lib.thumb_bytes(path.rsplit("/", 1)[-1])
             return [200, ctype, data]
+        if method == "GET" and path == "/api/watch":
+            return _json(200, _watch().status())
         if method == "GET" and path == "/api/diag":
             return _json(200, {"text": diagnose(q.get("url", [""])[0])})
         return _json(404, {"error": "없는 주소예요."})
@@ -88,13 +97,22 @@ def handle(method, path, query):
         return _json(500, {"error": "예상치 못한 오류가 났어요. '자세히'를 확인해 주세요.", "detail": detail})
 
 
-def save(url, index, cache_dir, skip_saved=False):
+def watch_call(name, *args):
+    """자바가 부르는 자동 저장 기능(watch.py의 함수). 결과는 JSON 문자열입니다."""
+    result = getattr(_watch(), name)(*args)
+    if name == "check" and result.get("error"):
+        log_error("자동 저장", f"https://www.instagram.com/{args[0]}/", result["error"], result.get("detail", ""))
+    return json.dumps(result, ensure_ascii=False)
+
+
+def save(url, index, cache_dir, skip_saved=False, videos_only=False):
     """게시물을 cache_dir 아래 임시 폴더에 받고 JSON 문자열로 결과를 돌려줍니다.
 
     {"dir", "files": [{"path", "name", "mime"}], "code", "uploader"} / {"skipped": true} /
     {"error": "...", "status": 429}. 갤러리 저장과 임시 폴더 정리는 자바가 하고, 갤러리 저장이 끝나면
     자바가 mark_saved를 불러 '저장한 게시물'로 기록합니다(저장이 실패했는데 기록되는 일이 없도록).
     skip_saved=True면 이미 받은 게시물은 인스타그램에 요청하지 않고 건너뜁니다(묶음 저장용).
+    videos_only=True면 사진은 빼고 영상만 받습니다(자동 저장용).
     """
     lib = _igdl()
     try:
@@ -105,7 +123,7 @@ def save(url, index, cache_dir, skip_saved=False):
         dest = Path(tempfile.mkdtemp(prefix="save-", dir=cache_dir))
         meta = {}
         try:
-            files = lib.fetch_post(url, dest, only=index or None, meta=meta)
+            files = lib.fetch_post(url, dest, only=index or None, meta=meta, videos_only=videos_only)
         except BaseException:
             shutil.rmtree(dest, ignore_errors=True)
             raise
@@ -227,10 +245,21 @@ def remove_profile(name):
     _igdl().remove_profile(name)
 
 
-def save_cookies(sessionid, csrftoken):
+def _session():
     lib = _igdl()
     try:
+        return lib.cookie_values().get("sessionid")
+    except lib.IgError:
+        return None  # 읽을 수 없는 파일은 곧 새로 씁니다
+
+
+def save_cookies(sessionid, csrftoken):
+    lib = _igdl()
+    before = _session()
+    try:
         lib.save_cookies(sessionid, csrftoken or "")
+        if _session() != before:
+            _watch().action("resume")  # 새로 로그인했으면 멈춰 있던 자동 저장을 이어서 합니다
         return json.dumps({"ok": True})
     except lib.IgError as e:
         return json.dumps({"ok": False, "error": e.message}, ensure_ascii=False)
