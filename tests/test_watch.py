@@ -494,10 +494,39 @@ def test_other_failures_only_mark_that_account(instagram, reply, text):
     assert watch.status()["accounts"][0]["error"] == ""  # 다시 되면 오류 표시가 사라짐
 
 
+NO_ID = page().replace("profile_id", "other")
+
+
 def test_unknown_account(instagram):
-    instagram.routes[PAGE] = (200, page().replace("profile_id", "other"))
+    instagram.routes[PAGE] = (200, NO_ID)
+    instagram.routes[FEED] = (200, feed())
     add()
     assert "찾지 못했어요" in watch.check("nasa")["error"]
+
+
+@pytest.mark.parametrize("new", [True, False])
+def test_account_works_even_if_its_page_has_no_number(instagram, new):
+    # 실제 폰에서 로그인한 상태로 연 페이지에 번호가 없어서 모든 계정이 실패한 적이 있음
+    mine = {"user": {"pk": 77, "username": "nasa"}}
+    items = [post("A", 20) | {"user": {"pk": 5, "username": "friend"}}, post("B", 10) | mine]
+    instagram.routes[PAGE] = (200, NO_ID)
+    instagram.routes[FEED] = (200, feed(*items)) if new else (500, "")
+    instagram.routes["/api/v1/feed/user/nasa/username/"] = (200, old_feed(*items))
+    add()
+    assert watch.check("nasa") == {"posts": ["B", "A"]} and account()["id"] == "77"
+
+
+def test_diagnosis_keeps_the_reason_without_secrets(instagram):
+    instagram.routes[PAGE] = (200, NO_ID)
+    instagram.routes[FEED] = (500, "")
+    add()
+    watch.check("nasa")
+    detail = watch.errors()[0]["detail"]  # 파일에 남으므로 앱을 다시 켜도 보임
+    assert "로그인 O" in detail and "dtsg O" in detail and "HTTP 500" in detail and "HTTP 404" in detail
+    assert not any(x in detail for x in (SID, CSRF, "DTSGtoken", "LSDtoken", "17840000000000001"))
+    instagram.routes[FEED] = (200, feed(post("A")))
+    watch.check("nasa")
+    assert watch.errors() == []
 
 
 def test_no_connection_is_not_a_reason_to_pause(monkeypatch):

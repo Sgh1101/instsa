@@ -212,6 +212,9 @@ def diagnose(url=""):
             add(f"  원문: {e.detail or '-'}")
         except Exception as e:
             add(f"게시물 조회 시험: 예외 {type(e).__name__}: {e}")
+    for account in _watch().errors():
+        add(f"자동 저장 @{account['name']}: {account['error']}")
+        add(f"  원문: {account['detail'] or '-'}")
     if _ERRORS:
         add("")
         add(f"최근 오류 {len(_ERRORS)}건:")
