@@ -3,12 +3,13 @@
 순서를 돌리고 갤러리에 넣는 일은 자바(WatchJobService)가 하고, 여기서는 무엇을 받을지와 언제 멈출지를 정합니다.
 
 새 글 목록은 인스타그램의 비공개 API로만 볼 수 있어서, 로그인한 계정이 제한될 위험이 있습니다. 그래서
-- 계정마다 보통 요청 한 번(목록 첫 쪽, 릴스 탭도 보면 두 번)만 보내고,
+- 한 번 확인할 때 프로필 페이지를 한 번 열고, 계정마다 보통 요청 한 번(목록 첫 쪽, 릴스 탭도 보면 두 번)만 보내고,
 - 요청 제한·로그인·본인 확인 요구가 나오면 전체를 멈춥니다. 사용자가 다시 시작하기 전에는 아무 요청도 보내지 않습니다.
 """
 from __future__ import annotations
 
 import copy
+import html
 import json
 import math
 import re
@@ -28,6 +29,7 @@ APP_ID = "936619743392459"  # 인스타그램 웹이 쓰는 앱 번호(yt-dlp와
 
 MAX_ACCOUNTS = 5
 PAGE_SIZE = 12
+PAGE_KEEP = 30 * 60  # 페이지에서 얻은 값을 다시 쓰는 시간(초)
 MAX_PAGES = 3  # 한 번에 넘겨 볼 목록 쪽수. 보통은 첫 쪽에서 끝납니다.
 PAGE_GAP = 3  # 목록 요청 사이에 쉬는 시간(초)
 MAX_TRIES = 3  # 이만큼 실패한 글은 포기합니다.
@@ -40,7 +42,16 @@ DEFAULT_HOURS = 6
 
 FOLDERS = ("auto", "dcim", "download")  # Movies·Pictures / DCIM / Download
 
+# 인스타그램 웹이 목록을 읽을 때 쓰는 요청의 이름과 번호. 번호는 가끔 바뀌어서, 페이지의 스크립트에서 새 번호를 찾으면 그것을 씁니다.
+POSTS_QUERY = "PolarisProfilePostsTabContentQuery_connection"
+REELS_QUERY = "PolarisProfileReelsTabContentQuery_connection"
+QUERIES = {POSTS_QUERY: "28544666141895803", REELS_QUERY: "29285972954340351"}
+SCRIPTS = "https://static.cdninstagram.com/rsrc.php/"
+CODE_ABC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
 NOT_FOUND = "계정을 찾지 못했어요. 이름을 확인해 주세요."
+CHANGED = "인스타그램 응답 형식이 바뀐 것 같아요. 앱 업데이트가 필요해요."
+EMPTY = "게시물이 보이지 않아요. 비공개 계정이면 로그인한 계정으로 팔로우해 주세요."
 REELS_FAILED = "릴스 탭을 확인하지 못했어요. 일반 게시물은 그대로 받아요."
 PRIVATE = "비공개 계정이에요. 로그인한 계정으로 팔로우하면 받을 수 있어요."
 
@@ -64,6 +75,7 @@ _ACCOUNT = {
 _LOCK = threading.Lock()
 _running = False
 _paused_before = False  # 이번 확인을 시작할 때 이미 멈춰 있었는가(같은 알림을 되풀이하지 않으려고)
+_page = None  # 마지막으로 연 프로필 페이지에서 얻은 값(목록 요청에 필요). 저장하지 않습니다
 _removed = None  # 방금 지운 계정과 그 자리('되돌리기'용)
 
 
@@ -101,7 +113,8 @@ def _load() -> dict:
     # 다음 버전에서 항목이 늘어도 예전 파일을 그대로 읽을 수 있게 기본값을 채웁니다.
     accounts = [copy.deepcopy(_ACCOUNT) | a for a in d["accounts"] if isinstance(a, dict) and a.get("name")]
     return {"accounts": accounts, "wifi": bool(d.get("wifi", True)), "paused": d.get("paused") or "",
-            "hours": d["hours"] if d.get("hours") in HOURS else DEFAULT_HOURS}
+            "hours": d["hours"] if d.get("hours") in HOURS else DEFAULT_HOURS,
+            "queries": d["queries"] if isinstance(d.get("queries"), dict) else {}}
 
 
 @contextmanager
@@ -338,11 +351,12 @@ def check(name: str) -> dict:
     try:
         try:
             user_id = account["id"] or _user_id(name)
-            found = _new_posts(_feed_page, user_id, account["seen"], account["start"])
+            found = _list((_posts_page, _old_posts_page), name, user_id, account["seen"], account["start"])
             if account["reels"]:
                 time.sleep(PAGE_GAP)
                 try:
-                    reels = _new_posts(_reels_page, user_id, account["seen"], max(account["start"], account["reels_start"]))
+                    reels = _list((_reels_page, _old_reels_page), name, user_id, account["seen"],
+                                  max(account["start"], account["reels_start"]))
                     found = sorted({p["code"]: p for p in reels + found}.values(), key=lambda p: p["time"])
                 except IgError as e:  # 릴스 탭만 안 되면 일반 게시물은 그대로 받습니다
                     reels_error = e
@@ -410,48 +424,178 @@ def saved(name: str, code: str, ok: bool, code_status: int = 0) -> dict:
 
 
 def _user_id(name: str) -> str:
-    """계정 이름 → 번호. 계정마다 처음 한 번만 부릅니다(이름이 바뀌어도 번호는 그대로)."""
-    for row in _get("/web/search/topsearch/", {"query": name}).get("users") or []:
-        user = row.get("user") or {}
-        found = str(user.get("pk") or user.get("id") or "")
-        if str(user.get("username", "")).lower() == name and found.isdigit():
-            return found
-    # 검색에 안 나오는 계정은 프로필 페이지에서 찾습니다.
-    m = re.search(r'"profile_id":"(\d+)"', _get(f"/{name}/", html=True))
+    """계정 이름 → 번호. 계정마다 처음 한 번만 부릅니다."""
+    m = re.search(r'"profile_id":"(\d+)"', _open_page(name))
     if not m:
-        raise IgError(NOT_FOUND, 404)
+        raise IgError(NOT_FOUND, 404, f"/{name}/ 페이지에 계정 번호가 없음")
     return m[1]
 
 
-def _feed_page(user_id: str, cursor: str) -> tuple[dict, str]:
+def _open_page(name: str) -> str:
+    """프로필 페이지를 열고, 목록 요청에 필요한 값을 챙겨 둡니다."""
+    global _page
+    text = _get(f"/{name}/", html=True)
+    m = re.search(r'<script[^>]*\bid="__eqmc"[^>]*>(.*?)</script>', text, re.S)
+    try:
+        tokens = json.loads(m[1]) if m else {}
+    except ValueError:
+        tokens = {}
+    viewer = re.search(r'"IG_USER_EIMU":"(\d+)"', text)
+    if viewer and viewer[1] == "0" and not tokens.get("f"):
+        raise Pause("login", f"/{name}/ 페이지가 로그인하지 않은 상태로 열림")
+    lsd = tokens.get("l") or _first(r'"LSD",\[\],\{"token":"([^"]+)"', text)
+    dtsg = tokens.get("f") or _first(r'"DTSGInitialData",\[\],\{"token":"([^"]+)"', text) or _first(
+        r'"dtsg":\{"token":"([^"]+)"', text)
+    scripts = re.findall(rf'(?:href|src)="({re.escape(SCRIPTS)}[^"]+)"', text)
+    _page = {"login": igdl.cookie_values().get("sessionid"), "at": time.time(), "lsd": lsd, "dtsg": dtsg,
+             "viewer": viewer[1] if viewer else "0", "scripts": [u for u in map(html.unescape, scripts) if ".js" in u]}
+    return text
+
+
+def _first(pattern: str, text: str) -> str:
+    m = re.search(pattern, text)
+    return m[1] if m else ""
+
+
+def _tokens(name: str) -> dict:
+    """목록 요청에 필요한 값. 같은 확인 안에서는 처음 연 페이지의 값을 계속 씁니다."""
+    fresh = _page and _page["login"] == igdl.cookie_values().get("sessionid") and 0 <= time.time() - _page["at"] < PAGE_KEEP
+    if not fresh:
+        _open_page(name)
+        time.sleep(PAGE_GAP)
+    return _page
+
+
+def _query_info(query: str, scripts: list[str]) -> dict:
+    """요청 번호와 함께 보낼 추가 항목. 한 번 찾으면 그 번호가 거절될 때까지 다시 찾지 않습니다."""
+    known = _load()["queries"].get(query)
+    if known:
+        return known
+    # 스크립트는 로그인과 상관없는 공개 파일이라 쿠키 없이 받습니다.
+    found: dict[str, dict] = {q: {} for q in QUERIES}
+    for url in dict.fromkeys(scripts):
+        if all("doc" in f and "extra" in f for f in found.values()):
+            break
+        try:
+            text = requests.get(url, headers={"User-Agent": igdl.USER_AGENT}, timeout=20).text
+        except requests.RequestException:
+            continue
+        for q, info in found.items():
+            at = text.find(f'__d("{q}_instagramRelayOperation"')
+            if at >= 0 and (m := re.search(r'exports\s*=\s*"(\d+)"', text[at:at + 600])):
+                info["doc"] = m[1]
+            if m := re.search(rf'__d\("{q}(?:\.graphql|\$Parameters)",\[([^\]]*)\]', text):
+                info["extra"] = info.get("extra") or re.findall(r'"(\w+)\.relayprovider"', m[1])
+    with _edit() as state:
+        for q, info in found.items():
+            if "doc" in info:
+                state["queries"][q] = {"doc": info["doc"], "extra": info.get("extra", [])}
+    return {"doc": found[query].get("doc", QUERIES[query]), "extra": found[query].get("extra", [])}
+
+
+def _graphql(query: str, root: str, name: str, variables: dict) -> tuple[dict, str]:
+    """목록 한 쪽을 {"items": [...]} 모양으로, 다음 쪽 표시와 함께 돌려줍니다."""
+    page = _tokens(name)
+    info = _query_info(query, page["scripts"])
+    # 웹 화면이 켜 두는 기능 표시. 로그인한 사람은 검색 로봇이 아니므로 그것만 끕니다.
+    flags = {f"__relay_internal__pv__{x}relayprovider": x != "PolarisSEOIsCrawler" for x in info["extra"]}
+    form = {
+        "av": page["viewer"], "__user": "0", "__a": "1", "__comet_req": "7", "dpr": "1",
+        "fb_dtsg": page["dtsg"], "jazoest": "2" + str(sum(map(ord, page["dtsg"]))), "lsd": page["lsd"],
+        "fb_api_caller_class": "RelayModern", "fb_api_req_friendly_name": query, "server_timestamps": "true",
+        "variables": json.dumps(variables | flags, separators=(",", ":")), "doc_id": info["doc"],
+    }
+    try:
+        data = _get("/graphql/query", form=form, headers={
+            "X-FB-Friendly-Name": query, "X-Root-Field-Name": root, "X-FB-LSD": page["lsd"], "X-ASBD-ID": "359341",
+            "Referer": f"{BASE}/{name}/"})
+        box = data.get("data")
+        box = box.get(root) if isinstance(box, dict) else None
+        if isinstance(box, dict) and "edges" not in box:  # 릴스 목록은 한 겹 더 싸여 있습니다
+            box = next((v for v in box.values() if isinstance(v, dict) and "edges" in v), None)
+        if not isinstance(box, dict) or not isinstance(box.get("edges"), list):
+            raise IgError(CHANGED, 502, f"{query} 항목: {sorted(data)[:20]}")
+    except IgError as e:
+        if e.status == 502:  # 요청 번호나 토큰이 낡았을 수 있으니 다음에는 새로 찾습니다
+            global _page
+            _page = None
+            with _edit() as state:
+                state["queries"].pop(query, None)
+        raise
+    paging = box.get("page_info") or {}
+    return ({"items": [e.get("node") if isinstance(e, dict) else None for e in box["edges"]]},
+            (paging.get("end_cursor") or "") if paging.get("has_next_page") else "")
+
+
+def _posts_page(name: str, user_id: str, cursor: str) -> tuple[dict, str]:
     """프로필 화면의 게시물 목록 한 쪽과 다음 쪽 표시(마지막이면 빈 문자열)."""
+    data, cursor = _graphql(POSTS_QUERY, "xdt_api__v1__feed__user_timeline_graphql_connection", name, {
+        "after": cursor or None, "before": None, "first": PAGE_SIZE, "last": None, "username": name,
+        "data": {"count": PAGE_SIZE, "include_reel_media_seen_timestamp": True, "include_relationship_info": True,
+                 "latest_besties_reel_media": True, "latest_reel_media": True},
+        "include_multi_captions": True, "__relay_internal__pv__PolarisSEOIsCrawlerrelayprovider": False})
+    if not data["items"]:
+        raise IgError(EMPTY, 403)
+    return data, cursor
+
+
+def _reels_page(name: str, user_id: str, cursor: str) -> tuple[dict, str]:
+    """릴스 탭 목록 한 쪽."""
+    data, cursor = _graphql(REELS_QUERY, "fetch__XDTUserDict", name, {
+        "after": cursor or None, "first": PAGE_SIZE, "id": user_id,
+        "data": {"include_feed_video": True, "page_size": PAGE_SIZE, "target_user_id": user_id}})
+    return _unwrap(data), cursor
+
+
+def _old_posts_page(name: str, user_id: str, cursor: str) -> tuple[dict, str]:
+    """예전 방식의 게시물 목록. 새 방식의 모양이 바뀌어 읽지 못할 때만 씁니다."""
     data = _get(f"/api/v1/feed/user/{user_id}/", {"count": PAGE_SIZE, **({"max_id": cursor} if cursor else {})})
-    return data, data.get("next_max_id") or "" if data.get("more_available") else ""
+    return data, (data.get("next_max_id") or "") if data.get("more_available") else ""
 
 
-def _reels_page(user_id: str, cursor: str) -> tuple[dict, str]:
-    """릴스 탭 목록 한 쪽. 글이 media 안에 한 겹 더 싸여 있는 것 말고는 게시물 목록과 같습니다."""
+def _old_reels_page(name: str, user_id: str, cursor: str) -> tuple[dict, str]:
+    """예전 방식의 릴스 탭 목록."""
     form = {"target_user_id": user_id, "page_size": str(PAGE_SIZE), "include_feed_video": "true"}
     data = _get("/api/v1/clips/user/", form=form | ({"max_id": cursor} if cursor else {}))
-    items = data.get("items")
-    if isinstance(items, list):
-        data["items"] = [i.get("media") if isinstance(i, dict) else None for i in items]
     paging = data.get("paging_info") or {}
-    return data, paging.get("max_id") or "" if paging.get("more_available") else ""
+    return _unwrap(data), (paging.get("max_id") or "") if paging.get("more_available") else ""
 
 
-def _new_posts(read_page, user_id: str, seen: list[str], start: int) -> list[dict]:
+def _unwrap(data: dict) -> dict:
+    """릴스는 글이 media 안에 싸여 있고, 종류가 빠져 있을 수 있습니다(모두 영상)."""
+    if isinstance(data.get("items"), list):
+        media = [i.get("media") if isinstance(i, dict) else None for i in data["items"]]
+        data["items"] = [m | {"media_type": m.get("media_type") or 2} if isinstance(m, dict) else None for m in media]
+    return data
+
+
+def _list(readers, name: str, user_id: str, seen: list[str], start: int) -> list[dict]:
+    """새 방식으로 읽고, 응답을 알아볼 수 없을 때만 예전 방식으로 한 번 더 읽습니다."""
+    failed = None
+    for read_page in readers:
+        if failed:
+            time.sleep(PAGE_GAP)
+        try:
+            return _new_posts(lambda cursor: read_page(name, user_id, cursor), seen, start)
+        except IgError as e:
+            if e.status != 502:
+                raise
+            failed = IgError(failed.message, 502, f"{failed.detail} / {e.detail}") if failed else e
+    raise failed
+
+
+def _new_posts(read_page, seen: list[str], start: int) -> list[dict]:
     """start 뒤에 올라왔고 아직 살펴보지 않은 글(오래된 것부터)."""
     found: dict[str, dict] = {}
     cursor = ""
     for page in range(MAX_PAGES):
         if page:
             time.sleep(PAGE_GAP)
-        data, cursor = read_page(user_id, cursor)
+        data, cursor = read_page(cursor)
         items = data.get("items")
         posts = [p for p in map(_post, items) if p] if isinstance(items, list) else []
         if not posts and (items or items is None):
-            raise IgError("인스타그램 응답 형식이 바뀐 것 같아요. 앱 업데이트가 필요해요.", 502, f"항목: {sorted(data)[:20]}")
+            raise IgError(CHANGED, 502, f"항목: {sorted(data)[:20]}")
         if not posts and (data.get("user") or {}).get("is_private"):
             raise IgError(PRIVATE, 403)
         new = {p["code"]: p for p in posts if p["time"] > start and p["code"] not in seen}
@@ -471,7 +615,7 @@ def _post(item) -> dict | None:
         media = item.get("carousel_media") or [item]
         return {
             "code": item["code"],
-            "time": int(item["taken_at"]),
+            "time": int(item.get("taken_at") or _time_of(item["code"])),
             "video": any(m.get("media_type") == 2 for m in media),  # 1: 사진, 2: 영상, 8: 여러 장
             "pinned": bool(item.get("timeline_pinned_user_ids") or item.get("clips_tab_pinned_user_ids")),
         }
@@ -479,9 +623,20 @@ def _post(item) -> dict | None:
         return None
 
 
-def _get(path: str, params: dict | None = None, html: bool = False, form: dict | None = None):
+def _time_of(code: str) -> int:
+    """글의 코드에 들어 있는 올린 시각(릴스 목록에는 시각이 없을 수 있음)."""
+    number = 0
+    for c in code[:11]:  # 비공개 글의 코드는 뒤에 다른 값이 더 붙습니다
+        number = number * 64 + CODE_ABC.index(c)
+    return ((number >> 23) + 1314220021721) // 1000
+
+
+def _get(path: str, params: dict | None = None, html: bool = False, form: dict | None = None, headers: dict | None = None):
     """로그인한 계정으로 요청 한 번(form을 주면 POST, 아니면 GET). 멈춰야 하는 응답이면 Pause, 그 밖의 실패는 IgError."""
     cookies = igdl.cookie_values()
+    # 로그인한 계정의 번호(sessionid의 앞부분)도 웹 브라우저처럼 함께 보냅니다.
+    cookies.setdefault("ds_user_id", re.split(r"%3A|:", cookies.get("sessionid", ""))[0])
+    more = headers or {}
     headers = {
         "User-Agent": igdl.USER_AGENT,
         "Accept-Language": "en-US,en;q=0.9",  # 오류 문구를 영어로 받아 원인을 구분합니다
@@ -489,12 +644,16 @@ def _get(path: str, params: dict | None = None, html: bool = False, form: dict |
         "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items()),
     }
     if html:
-        headers["Accept"] = "text/html"
+        # Sec-Fetch가 없으면 계정 번호가 빠진 빈 페이지가 옵니다.
+        headers |= {"Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate",
+                    "Sec-Fetch-User": "?1", "Sec-Fetch-Dest": "document"}
     else:
         headers |= {"Accept": "*/*", "X-IG-App-ID": APP_ID, "X-CSRFToken": cookies.get("csrftoken", ""),
-                    "X-Requested-With": "XMLHttpRequest"}
+                    "X-Requested-With": "XMLHttpRequest", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors",
+                    "Sec-Fetch-Dest": "empty"}
     if form:
         headers["Origin"] = BASE
+    headers |= more
     try:
         r = requests.request("POST" if form else "GET", BASE + path, params=params, data=form, headers=headers, timeout=20,
                              allow_redirects=False)
@@ -502,14 +661,14 @@ def _get(path: str, params: dict | None = None, html: bool = False, form: dict |
         raise IgError("인스타그램에 연결하지 못했어요.", 503, f"{type(e).__name__}: {e}") from e
 
     try:
-        data = None if html else r.json()
+        data = None if html else json.loads(r.text.removeprefix("for (;;);"))
     except ValueError:
         data = None
-    message = str(data.get("message") or "") if isinstance(data, dict) else ""
+    message = _message(data) if isinstance(data, dict) else ""
     moved_to = urlparse(r.headers.get("Location", "")).path
     detail = f"HTTP {r.status_code} {path} {message or moved_to}".strip()
     hint = f"{message} {moved_to}".lower()
-    if r.status_code == 429 or "few minutes" in hint or "feedback_required" in hint:
+    if r.status_code == 429 or "few minutes" in hint or "rate limit" in hint or "feedback_required" in hint:
         raise Pause("limit", detail)
     if any(k in hint for k in ("challenge", "checkpoint", "suspended")):
         raise Pause("verify", detail)
@@ -517,10 +676,18 @@ def _get(path: str, params: dict | None = None, html: bool = False, form: dict |
         raise IgError(PRIVATE, 403, detail)
     if r.status_code in (401, 403) or "login" in hint:
         raise Pause("login", detail)
-    if r.status_code == 404:
+    if r.status_code == 404 and html:  # 목록 주소의 404는 계정이 아니라 주소가 없어진 것
         raise IgError(NOT_FOUND, 404, detail)
     if r.status_code == 200 and html:
         return r.text
-    if r.status_code != 200 or not isinstance(data, dict) or data.get("status") == "fail":
+    if r.status_code != 200 or not isinstance(data, dict) or data.get("status") == "fail" or (message and not data.get("data")):
         raise IgError("인스타그램이 예상과 다른 응답을 보냈어요.", 502, detail)
     return data
+
+
+def _message(data: dict) -> str:
+    """응답에 든 오류 문구. 새 목록 요청은 200으로 답하면서 본문에 오류를 넣기도 합니다."""
+    errors = data.get("errors")
+    first = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
+    parts = (data.get("message"), first.get("message"), data.get("errorSummary"), data.get("errorDescription"))
+    return " ".join(str(p) for p in parts if p)[:300]

@@ -18,9 +18,17 @@ import watch  # noqa: E402
 SID = "12345678901%3AabcDEFghiJKL%3A27%3AAYfSignatureValue123"
 CSRF = "csrfTOKENcsrfTOKEN1234"
 START = 1_800_000_000  # 계정을 추가한 시각
-SEARCH = "/web/search/topsearch/"
-FEED = "/api/v1/feed/user/77/"
-REELS = "/api/v1/clips/user/"
+PAGE = "/nasa/"
+FEED, REELS = watch.POSTS_QUERY, watch.REELS_QUERY  # 둘 다 /graphql/query 로 가고, 요청 이름으로 구분합니다
+OLD_FEED = "/api/v1/feed/user/77/"
+OLD_REELS = "/api/v1/clips/user/"
+
+
+def page(user_id="77", viewer="17840000000000001", dtsg="DTSGtoken", scripts=""):
+    """프로필 페이지에서 앱이 읽는 부분만."""
+    tokens = json.dumps({"f": dtsg, "l": "LSDtoken"})
+    return (f'<html>{scripts}<script id="__eqmc" type="application/json" nonce="x">{tokens}</script>'
+            f'<script>{{"IG_USER_EIMU":"{viewer}"}}{{"profile_id":"{user_id}"}}</script></html>')
 
 
 class FakeInstagram:
@@ -29,8 +37,8 @@ class FakeInstagram:
     def __init__(self):
         self.calls = []
         self.headers = []
-        self.routes = {SEARCH: (200, {"users": [{"user": {"pk": "77", "username": "nasa"}}], "status": "ok"}),
-                       FEED: (200, feed())}
+        self.forms = []
+        self.routes = {PAGE: (200, page()), "/esa/": (200, page("88")), FEED: (200, feed(post("OLD", -5)))}
 
     def paths(self):
         return [path for path, _ in self.calls]
@@ -46,7 +54,15 @@ def post(code, age=60, kind=2, pinned=False, children=None):
     return item
 
 
-def feed(*items, cursor=None, private=False):
+def edges(items, cursor):
+    return {"edges": [{"node": i, "cursor": ""} for i in items], "page_info": {"end_cursor": cursor, "has_next_page": bool(cursor)}}
+
+
+def feed(*items, cursor=None):
+    return {"data": {"xdt_api__v1__feed__user_timeline_graphql_connection": edges(items, cursor)}, "status": "ok"}
+
+
+def old_feed(*items, cursor=None, private=False):
     return {"items": list(items), "more_available": bool(cursor), "next_max_id": cursor,
             "user": {"username": "nasa", "is_private": private}, "status": "ok"}
 
@@ -65,9 +81,15 @@ def instagram(monkeypatch):
         def answer(self, sent):
             url = urlparse(self.path)
             query = {k: v[0] for k, v in parse_qs(sent).items()}
-            fake.calls.append((url.path, query))
+            path = url.path
+            if path == "/graphql/query":
+                fake.forms.append(query)
+                path = query["fb_api_req_friendly_name"]
+                query = json.loads(query["variables"])
+                query = {k: v for k, v in query.items() if v is not None}
+            fake.calls.append((path, query))
             fake.headers.append(dict(self.headers))
-            reply = fake.routes.get(url.path, (404, {"message": "", "status": "fail"}))
+            reply = fake.routes.get(path, (404, {"message": "", "status": "fail"}))
             status, body, *headers = reply(query) if callable(reply) else reply
             data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
             self.send_response(status)
@@ -96,7 +118,7 @@ def clock(monkeypatch, tmp_path):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(igdl, "VIDEO_FORMAT", igdl.VIDEO_FORMAT)
     monkeypatch.setattr(android_api, "_lib", None)
-    for name, value in (("_running", False), ("_paused_before", False), ("_removed", None)):
+    for name, value in (("_running", False), ("_paused_before", False), ("_removed", None), ("_page", None)):
         monkeypatch.setattr(watch, name, value)
 
     class Clock:
@@ -208,28 +230,71 @@ def test_requests_are_minimal_and_logged_in(instagram):
     watch.check("nasa")
     watch.check("nasa")
     # 계정 번호는 처음 한 번만 찾고, 그 뒤로는 확인할 때마다 목록 요청 한 번
-    assert instagram.paths() == [SEARCH, FEED, FEED]
+    assert instagram.paths() == [PAGE, FEED, FEED]
+    assert instagram.headers[0]["Sec-Fetch-Mode"] == "navigate"  # 없으면 계정 번호가 빠진 페이지가 옴
+    form = instagram.forms[-1]
+    assert (form["fb_dtsg"], form["lsd"], form["doc_id"]) == ("DTSGtoken", "LSDtoken", watch.QUERIES[FEED])
+    assert form["jazoest"] == "2" + str(sum(map(ord, "DTSGtoken")))
     h = instagram.headers[-1]
-    assert f"sessionid={SID}" in h["Cookie"] and h["X-CSRFToken"] == CSRF and h["X-IG-App-ID"] == watch.APP_ID
+    assert f"sessionid={SID}" in h["Cookie"] and "ds_user_id=12345678901" in h["Cookie"] and h["X-CSRFToken"] == CSRF and h["X-IG-App-ID"] == watch.APP_ID
 
 
-def test_account_missing_from_search_is_found_on_its_profile_page(instagram):
-    instagram.routes[SEARCH] = (200, {"users": [{"user": {"pk": "1", "username": "nasa_fan"}}]})
-    instagram.routes["/nasa/"] = (200, '<script>{"profile_id":"77"}</script>')
-    instagram.routes[FEED] = (200, feed(post("A")))
+def test_one_page_serves_every_account_until_it_gets_old(instagram, clock):
     add()
-    assert watch.check("nasa")["posts"] == ["A"]
+    add("esa")
+    watch.check("nasa"), watch.check("esa")
+    instagram.calls.clear()
+    clock.now += watch.PAGE_KEEP
+    watch.check("nasa"), watch.check("esa")
+    assert instagram.paths() == [PAGE, FEED, FEED]
+
+
+def test_logged_out_page_asks_to_log_in_instead_of_blaming_the_name(instagram):
+    instagram.routes[PAGE] = (200, page(viewer="0", dtsg=None))
+    add()
+    assert watch.check("nasa")["stop"] and watch.status()["paused"]["why"] == "login"
+
+
+def test_old_address_is_tried_once_when_the_new_list_is_unreadable(instagram):
+    add()
+    instagram.routes[FEED] = (200, {"errors": [{"message": "missing_required_variable_value"}]})
+    instagram.routes[OLD_FEED] = (200, old_feed(post("A")))
+    assert watch.check("nasa") == {"posts": ["A"]}
+    assert instagram.paths() == [PAGE, FEED, OLD_FEED]
+
+
+def test_both_failures_are_kept_for_diagnosis(instagram):
+    add()
+    instagram.routes[FEED] = (200, {"errors": [{"message": "missing_required_variable_value"}]})
+    r = watch.check("nasa")
+    assert "missing_required_variable_value" in r["detail"] and "HTTP 404 /api/v1/feed" in r["detail"]
+
+
+def test_new_query_number_is_read_from_the_page_scripts(instagram, monkeypatch):
+    monkeypatch.setattr(watch, "SCRIPTS", watch.BASE + "/rsrc.php/")
+    instagram.routes[PAGE] = (200, page(scripts=f'<link rel="preload" href="{watch.BASE}/rsrc.php/a.js?x=1&amp;y=2" as="script"/>'))
+    instagram.routes["/rsrc.php/a.js"] = (200, (
+        f'__d("{FEED}_instagramRelayOperation",[],(function(t,n,r,o,a,i){{a.exports="555"}}),null);'
+        f'__d("{FEED}.graphql",["PolarisSEOIsCrawler.relayprovider","PolarisNew.relayprovider","x"],(function(){{}}),null);'))
+    add()
+    watch.check("nasa"), watch.check("nasa")
+    assert [p for p in instagram.paths() if p.endswith(".js")] == ["/rsrc.php/a.js"]  # 한 번 찾은 번호는 기억함
+    assert "Cookie" not in instagram.headers[1]
+    sent = json.loads(instagram.forms[-1]["variables"])
+    assert instagram.forms[-1]["doc_id"] == "555"
+    assert sent["__relay_internal__pv__PolarisNewrelayprovider"] is True
+    assert sent["__relay_internal__pv__PolarisSEOIsCrawlerrelayprovider"] is False
 
 
 def test_photos_are_skipped_unless_asked_for(instagram):
-    posts = feed(post("PHOTO", 30, kind=1), post("VIDEO", 20), post("MIXED", 10, children=[1, 2]), post("ALBUM", 5, children=[1, 1]))
-    instagram.routes[FEED] = (200, posts)
+    posts = [post("PHOTO", 30, kind=1), post("VIDEO", 20), post("MIXED", 10, children=[1, 2]), post("ALBUM", 5, children=[1, 1])]
+    instagram.routes[FEED] = (200, feed(*posts))
     add()
     assert watch.check("nasa")["posts"] == ["MIXED", "VIDEO"]
     # 나중에 '사진도 받기'를 켜도 이미 지나간 사진을 거슬러 받지는 않음
     watch.action("update", '{"name": "nasa", "photos": true}')
     assert watch.check("nasa")["posts"] == ["MIXED", "VIDEO"]
-    instagram.routes[FEED] = (200, feed(post("PHOTO2", 60, kind=1), *posts["items"]))
+    instagram.routes[FEED] = (200, feed(post("PHOTO2", 60, kind=1), *posts))
     assert watch.check("nasa")["posts"] == ["MIXED", "VIDEO", "PHOTO2"]
 
 
@@ -251,10 +316,10 @@ def test_posts_already_saved_by_hand_are_not_saved_again(instagram):
 def test_next_page_is_read_only_while_everything_is_new(instagram, clock):
     pages = {"": feed(post("PIN", -99, pinned=True), post("D", 40), post("C", 30), cursor="p2"),
              "p2": feed(post("B", 20), post("OLD", -1), cursor="p3"), "p3": feed(post("X", -9))}
-    instagram.routes[FEED] = lambda q: (200, pages[q.get("max_id", "")])
+    instagram.routes[FEED] = lambda q: (200, pages[q.get("after", "")])
     add()
     assert watch.check("nasa")["posts"] == ["B", "C", "D"]
-    assert [q.get("max_id") for p, q in instagram.calls if p == FEED] == [None, "p2"]
+    assert [q.get("after") for p, q in instagram.calls if p == FEED] == [None, "p2"]
     assert clock.slept == [watch.PAGE_GAP]
     instagram.calls.clear()
     watch.check("nasa")
@@ -280,7 +345,27 @@ def test_accounts_that_only_post_photos_stay_at_one_request(instagram):
 
 
 def reels(*items, cursor=None):
-    return {"items": [{"media": i} for i in items], "paging_info": {"max_id": cursor, "more_available": bool(cursor)}, "status": "ok"}
+    return {"data": {"fetch__XDTUserDict": {"id": "77", "clips": edges([{"media": i} for i in items], cursor)}}, "status": "ok"}
+
+
+def test_reels_without_a_date_use_the_time_inside_their_code(instagram):
+    # 실제 릴스 목록에는 올린 시각과 종류가 없을 수 있음
+    def code(at):
+        number, out = (at * 1000 - 1314220021721) << 23, ""
+        while number:
+            number, i = divmod(number, 64)
+            out = watch.CODE_ABC[i] + out
+        return out
+    assert abs(watch._time_of("DMNvOGvIzEU") - 1752710400) < 7 * 86400  # 2025년 7월에 올라온 실제 릴스 코드
+    add(reels=True)
+    instagram.routes[REELS] = (200, reels({"code": code(START + 50)}, {"code": code(START - 50), "taken_at": None}))
+    assert watch.check("nasa")["posts"] == [code(START + 50)]
+
+
+def test_old_reels_address_is_tried_when_the_new_one_is_unreadable(instagram):
+    add(reels=True)
+    instagram.routes[OLD_REELS] = (200, {"items": [{"media": post("R")}], "paging_info": {}, "status": "ok"})
+    assert watch.check("nasa") == {"posts": ["R"]}
 
 
 def test_reels_tab_adds_reels_missing_from_the_profile_once(instagram):
@@ -290,13 +375,13 @@ def test_reels_tab_adds_reels_missing_from_the_profile_once(instagram):
     instagram.routes[REELS] = (200, reels(pinned, post("ONLY", 40), post("BOTH", 30), post("OLD", -1), cursor="p2"))
     assert watch.check("nasa") == {"posts": ["BOTH", "ONLY"]}
     path, form = instagram.calls[-1]
-    assert (path, form["target_user_id"], len(instagram.calls)) == (REELS, "77", 3)
+    assert (path, form["data"]["target_user_id"], len(instagram.calls)) == (REELS, "77", 3)
     assert instagram.headers[-1]["X-CSRFToken"] == CSRF
 
 
 def test_reels_tab_reads_the_next_page_while_everything_is_new(instagram):
     pages = {"": reels(post("C", 30), cursor="p2"), "p2": reels(post("B", 20), post("OLD", -1), cursor="p3")}
-    instagram.routes[REELS] = lambda q: (200, pages[q.get("max_id", "")])
+    instagram.routes[REELS] = lambda q: (200, pages[q.get("after", "")])
     add(reels=True)
     assert watch.check("nasa")["posts"] == ["B", "C"]
 
@@ -388,14 +473,14 @@ def test_warning_responses_stop_everything_until_resumed(instagram, reply, why):
 
 
 @pytest.mark.parametrize("reply,text", [
-    ((404, {"message": "", "status": "fail"}), "찾지 못했어요"),
+    ((404, {"message": "", "status": "fail"}), "예상과 다른"),
     ((400, {"message": "Not authorized to view user", "status": "fail"}), "비공개"),
-    ((200, feed(private=True)), "비공개"),
+    ((200, feed()), "비공개"),
     ((500, "oops"), "예상과 다른"),
     ((200, "<html>"), "예상과 다른"),
     ((200, {"status": "ok"}), "형식이 바뀐"),
-    ((200, {"items": [{"unknown": 1}], "status": "ok"}), "형식이 바뀐"),
-    ((200, {"items": [], "user": ["?"], "status": "ok"}), "예상치 못한"),
+    ((200, feed({"unknown": 1})), "형식이 바뀐"),
+    ((200, {"data": {"xdt_api__v1__feed__user_timeline_graphql_connection": None}}), "형식이 바뀐"),
 ])
 def test_other_failures_only_mark_that_account(instagram, reply, text):
     add()
@@ -410,7 +495,7 @@ def test_other_failures_only_mark_that_account(instagram, reply, text):
 
 
 def test_unknown_account(instagram):
-    instagram.routes[SEARCH] = (200, {"users": []})
+    instagram.routes[PAGE] = (200, page().replace("profile_id", "other"))
     add()
     assert "찾지 못했어요" in watch.check("nasa")["error"]
 
