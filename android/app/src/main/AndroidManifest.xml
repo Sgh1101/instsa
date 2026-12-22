@@ -60,7 +60,7 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- 자동 저장: 약 6시간마다 새 게시물을 확인하는 예약 작업(안드로이드만 부를 수 있음) -->
+        <!-- 자동 저장: 정해 둔 간격마다 새 게시물을 확인하는 예약 작업(안드로이드만 부를 수 있음) -->
         <service
             android:name=".WatchJobService"
             android:exported="false"

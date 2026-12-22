@@ -342,7 +342,7 @@
     <h2 id="watchTitle">자동 저장</h2>
     <div id="watchEmpty" class="group notice" hidden>
       <b>새 영상이 올라오면 알아서 저장해요</b>
-      <p>계정을 추가해 두면 약 6시간마다 확인해서, 새로 올라온 영상을 원하는 앨범에 넣어요.</p>
+      <p>계정을 추가해 두면 정한 간격마다 확인해서, 새로 올라온 영상을 원하는 앨범에 넣어요.</p>
       <button id="watchFirst" class="btn soft" type="button">계정 추가</button>
     </div>
     <div id="watchNotice" class="group notice" role="status" hidden>
@@ -357,6 +357,9 @@
       </div>
       <p id="watchFoot" class="foot"></p>
       <div class="group">
+        <label class="cell">확인 간격
+          <select id="watchHours"><option value="3">3시간</option><option value="6">6시간</option><option value="12">12시간</option><option value="24">하루</option></select>
+        </label>
         <label class="cell">와이파이에서만 받기<input id="watchWifi" class="switch" type="checkbox" role="switch"></label>
         <button id="watchNow" class="cell" type="button"><span class="link">지금 확인</span><span id="watchLast" class="side" role="status"></span></button>
       </div>
@@ -448,6 +451,9 @@
         <label class="cell">사진도 받기<input id="wPhotos" class="switch" type="checkbox" role="switch"></label>
       </div>
       <p id="wPath" class="foot"></p>
+      <div class="group"><label class="cell">릴스 탭도 확인<input id="wReels" class="switch" type="checkbox" role="switch" aria-describedby="wReelsNote"></label></div>
+      <p id="wReelsNote" class="foot">프로필에는 안 올리고 릴스 탭에만 올린 릴스도 받아요. 요청이 늘어서 로그인한 계정이 제한될 위험도 커져요.</p>
+      <div id="wSavedGroup" class="group" style="margin-bottom:16px"><button id="wSaved" class="cell link" type="button">저장한 게시물 보기</button></div>
       <div id="wStopGroup" class="group"><button id="wStop" class="cell stop" type="button">자동 저장 그만하기</button></div>
     </div>
   </form>
@@ -1054,7 +1060,7 @@ async function removeProfile(name) {
 
 /* ---------- 자동 저장(앱 전용) ---------- */
 // 상태는 앱(watch.py)이 갖고 있고, 화면은 받은 상태를 그대로 그립니다.
-let watchState = { accounts: [], max: 5, wifi: true, login: true, running: false, checked: 0, paused: null };
+let watchState = { accounts: [], max: 5, wifi: true, hours: 6, login: true, running: false, checked: 0, paused: null };
 const watchRows = new Map();   // 계정 이름 → 목록의 줄
 const verifying = new Set();   // 방금 추가해서 있는 계정인지 확인하는 중
 let starting = false;          // '지금 확인'을 누르고 실제로 시작되기까지의 짧은 사이
@@ -1094,8 +1100,9 @@ function renderWatch(s) {
   });
   const full = s.accounts.length >= s.max;
   $('watchAdd').hidden = full;
-  $('watchFoot').textContent = '약 6시간마다 확인하고, 추가한 뒤에 올라온 게시물만 받아요.' + (full ? ` 계정은 ${s.max}개까지 넣을 수 있어요.` : '');
+  $('watchFoot').textContent = '추가한 뒤에 올라온 게시물만 받아요.' + (full ? ` 계정은 ${s.max}개까지 넣을 수 있어요.` : '');
   $('watchWifi').checked = s.wifi;
+  $('watchHours').value = s.hours;
   const checking = starting || s.running;
   $('watchNow').disabled = checking || !s.login || !!s.paused;
   $('watchLast').innerHTML = checking ? ICON_SPIN : '';
@@ -1189,7 +1196,7 @@ function typedName() {
   const name = profileIn($('wName').value) || $('wName').value.trim().replace(/^@/, '').toLowerCase();
   return /^[a-z0-9_.]{1,30}$/.test(name) ? name : '';
 }
-const sheetValues = () => JSON.stringify([$('wName').value, $('wAlbum').value, $('wFolder').value, $('wPhotos').checked]);
+const sheetValues = () => JSON.stringify([$('wName').value, $('wAlbum').value, $('wFolder').value, $('wPhotos').checked, $('wReels').checked]);
 
 function openSheet(name = '') {
   if (sheetClosing) { setTimeout(openSheet, 100, name); return; } // 닫히는 중에 프로필 공유가 들어온 경우
@@ -1202,7 +1209,9 @@ function openSheet(name = '') {
   $('wAlbum').value = a ? a.album : '';
   $('wFolder').value = a ? a.folder : 'auto';
   $('wPhotos').checked = !!a && a.photos;
+  $('wReels').checked = !!a && a.reels;
   $('wStopGroup').hidden = !a;
+  $('wSavedGroup').hidden = !a || !savedProfiles.includes(name);
   // 입력하는 대신 고를 수 있게: 방금 복사한 프로필 링크와 최근에 저장한 계정
   const picks = a ? [] : [...new Set([profileIn(AndroidBridge.clipboardText()), ...savedProfiles])].filter((n) => n && !watched(n)).slice(0, 6);
   $('wPicks').hidden = !picks.length;
@@ -1278,6 +1287,12 @@ if (IN_APP) {
   $('pvWatch').addEventListener('click', () => openSheet(viewProfile));
   $('watchNow').addEventListener('click', () => checkNow());
   $('watchWifi').addEventListener('change', (e) => watchCall('wifi', { on: e.target.checked }));
+  $('watchHours').addEventListener('change', (e) => {
+    const hours = Number(e.target.value);
+    const r = watchCall('hours', { hours });
+    if (!r.ok) { e.target.value = watchState.hours; toast(r.error); }
+    else if (hours < 6) toast('자주 확인할수록 로그인한 계정이 제한될 위험이 커져요.', 'info');
+  });
   $('noticeClose').addEventListener('click', () => { store.set('batteryNote', 'off'); renderNotice(watchState); });
 
   $('sheetForm').addEventListener('input', () => { fieldError(); syncSheet(); });
@@ -1287,7 +1302,7 @@ if (IN_APP) {
     e.preventDefault();
     const adding = !editing;
     const r = watchCall(adding ? 'add' : 'update', { name: editing || $('wName').value, album: $('wAlbum').value,
-      folder: $('wFolder').value, photos: $('wPhotos').checked });
+      folder: $('wFolder').value, photos: $('wPhotos').checked, reels: $('wReels').checked });
     if (!r.ok && r.field) return fieldError(r.field, r.error);
     closeSheet();
     if (!r.ok) return toast(r.error);
@@ -1300,6 +1315,7 @@ if (IN_APP) {
     }
     $('watch').scrollIntoView({ behavior: CALM.matches ? 'auto' : 'smooth', block: 'nearest' });
   });
+  $('wSaved').addEventListener('click', () => { const name = editing; if (dismissSheet()) showProfile(name); });
   $('wStop').addEventListener('click', () => {
     const name = editing;
     const r = watchCall('remove', { name });

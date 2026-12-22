@@ -20,6 +20,7 @@ CSRF = "csrfTOKENcsrfTOKEN1234"
 START = 1_800_000_000  # 계정을 추가한 시각
 SEARCH = "/web/search/topsearch/"
 FEED = "/api/v1/feed/user/77/"
+REELS = "/api/v1/clips/user/"
 
 
 class FakeInstagram:
@@ -56,8 +57,14 @@ def instagram(monkeypatch):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            self.answer(urlparse(self.path).query)
+
+        def do_POST(self):
+            self.answer(self.rfile.read(int(self.headers["Content-Length"])).decode())
+
+        def answer(self, sent):
             url = urlparse(self.path)
-            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            query = {k: v[0] for k, v in parse_qs(sent).items()}
             fake.calls.append((url.path, query))
             fake.headers.append(dict(self.headers))
             reply = fake.routes.get(url.path, (404, {"message": "", "status": "fail"}))
@@ -269,6 +276,65 @@ def test_accounts_that_only_post_photos_stay_at_one_request(instagram):
     assert watch.check("nasa")["posts"] == [] and len(instagram.calls) == 1
 
 
+# ---- 릴스 탭 --------------------------------------------------------------------
+
+
+def reels(*items, cursor=None):
+    return {"items": [{"media": i} for i in items], "paging_info": {"max_id": cursor, "more_available": bool(cursor)}, "status": "ok"}
+
+
+def test_reels_tab_adds_reels_missing_from_the_profile_once(instagram):
+    add(reels=True)
+    instagram.routes[FEED] = (200, feed(post("BOTH", 30), post("OLD", -1)))
+    pinned = post("PIN", -99) | {"clips_tab_pinned_user_ids": [77]}
+    instagram.routes[REELS] = (200, reels(pinned, post("ONLY", 40), post("BOTH", 30), post("OLD", -1), cursor="p2"))
+    assert watch.check("nasa") == {"posts": ["BOTH", "ONLY"]}
+    path, form = instagram.calls[-1]
+    assert (path, form["target_user_id"], len(instagram.calls)) == (REELS, "77", 3)
+    assert instagram.headers[-1]["X-CSRFToken"] == CSRF
+
+
+def test_reels_tab_reads_the_next_page_while_everything_is_new(instagram):
+    pages = {"": reels(post("C", 30), cursor="p2"), "p2": reels(post("B", 20), post("OLD", -1), cursor="p3")}
+    instagram.routes[REELS] = lambda q: (200, pages[q.get("max_id", "")])
+    add(reels=True)
+    assert watch.check("nasa")["posts"] == ["B", "C"]
+
+
+def test_reels_turned_on_later_do_not_go_back(instagram, clock):
+    add()
+    clock.now += 100
+    watch.action("update", '{"name": "nasa", "reels": true}')
+    clock.now += 100
+    watch.action("update", '{"name": "nasa", "reels": true, "album": "우주"}')  # 다른 설정을 바꿔도 기준은 그대로
+    instagram.routes[REELS] = (200, reels(post("AFTER", 150), post("BEFORE", 50)))
+    assert watch.check("nasa")["posts"] == ["AFTER"]
+
+
+@pytest.mark.parametrize("reply", [(500, "oops"), (200, {"status": "ok"}), (200, {"items": ["x"], "status": "ok"})])
+def test_reels_failure_keeps_normal_posts(instagram, reply):
+    add(reels=True)
+    instagram.routes[FEED] = (200, feed(post("A")))
+    instagram.routes[REELS] = reply
+    r = watch.check("nasa")
+    assert r["posts"] == ["A"] and r["error"] == account()["error"] == watch.REELS_FAILED and r["detail"]
+
+
+def test_warning_on_the_reels_tab_pauses_and_loses_nothing(instagram):
+    add(reels=True)
+    instagram.routes[FEED] = (200, feed(post("A")))
+    instagram.routes[REELS] = (429, "")
+    assert watch.check("nasa")["stop"] and watch.status()["paused"]["why"] == "limit"
+    watch.action("resume")
+    instagram.routes[REELS] = (200, reels())
+    assert watch.check("nasa") == {"posts": ["A"]}
+
+
+def test_interval_can_be_chosen_from_the_list():
+    assert watch.action("hours", '{"hours": 12}')["state"]["hours"] == watch.plan()["hours"] == 12
+    assert not watch.action("hours", '{"hours": 0}')["ok"] and watch.plan()["hours"] == 12
+
+
 # ---- 껐다 켜기 ------------------------------------------------------------------
 
 
@@ -388,10 +454,10 @@ def test_login_again_works_even_if_the_cookie_file_is_broken(tmp_path):
 
 
 def test_wifi_only_is_the_default_and_can_be_changed():
-    assert watch.plan() == {"active": False, "wifi": True}
+    assert watch.plan() == {"active": False, "wifi": True, "hours": 6}
     add()
     watch.action("wifi", '{"on": false}')
-    assert watch.plan() == {"active": True, "wifi": False} and watch.status()["wifi"] is False
+    assert watch.plan() == {"active": True, "wifi": False, "hours": 6} and watch.status()["wifi"] is False
 
 
 # ---- 받은 결과 -------------------------------------------------------------------

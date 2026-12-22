@@ -3,7 +3,7 @@
 순서를 돌리고 갤러리에 넣는 일은 자바(WatchJobService)가 하고, 여기서는 무엇을 받을지와 언제 멈출지를 정합니다.
 
 새 글 목록은 인스타그램의 비공개 API로만 볼 수 있어서, 로그인한 계정이 제한될 위험이 있습니다. 그래서
-- 계정마다 보통 요청 한 번(목록 첫 쪽)만 보내고,
+- 계정마다 보통 요청 한 번(목록 첫 쪽, 릴스 탭도 보면 두 번)만 보내고,
 - 요청 제한·로그인·본인 확인 요구가 나오면 전체를 멈춥니다. 사용자가 다시 시작하기 전에는 아무 요청도 보내지 않습니다.
 """
 from __future__ import annotations
@@ -29,15 +29,19 @@ APP_ID = "936619743392459"  # 인스타그램 웹이 쓰는 앱 번호(yt-dlp와
 MAX_ACCOUNTS = 5
 PAGE_SIZE = 12
 MAX_PAGES = 3  # 한 번에 넘겨 볼 목록 쪽수. 보통은 첫 쪽에서 끝납니다.
-PAGE_GAP = 3  # 쪽 사이에 쉬는 시간(초)
+PAGE_GAP = 3  # 목록 요청 사이에 쉬는 시간(초)
 MAX_TRIES = 3  # 이만큼 실패한 글은 포기합니다.
 KEEP_SEEN = 200  # 계정마다 기억할 '이미 본 글' 수
 OFF_GRACE = 24 * 3600  # 이보다 오래 꺼 두었다가 켜면, 켠 뒤에 올라온 글만 받습니다.
 MANUAL_GAP = 10 * 60  # '지금 확인'을 다시 누를 수 있기까지의 시간(초)
 
+HOURS = (3, 6, 12, 24)  # 고를 수 있는 확인 간격(시간)
+DEFAULT_HOURS = 6
+
 FOLDERS = ("auto", "dcim", "download")  # Movies·Pictures / DCIM / Download
 
 NOT_FOUND = "계정을 찾지 못했어요. 이름을 확인해 주세요."
+REELS_FAILED = "릴스 탭을 확인하지 못했어요. 일반 게시물은 그대로 받아요."
 PRIVATE = "비공개 계정이에요. 로그인한 계정으로 팔로우하면 받을 수 있어요."
 
 # 멈춘 이유(알림에도 씀), 다시 시작하는 방법, 버튼 이름
@@ -49,8 +53,9 @@ PAUSES = {
 
 # 계정 하나의 기록
 _ACCOUNT = {
-    "name": "", "id": "", "album": "", "folder": FOLDERS[0], "photos": False, "on": True,
+    "name": "", "id": "", "album": "", "folder": FOLDERS[0], "photos": False, "reels": False, "on": True,
     "start": 0,  # 이 시각 뒤에 올라온 글만 받습니다
+    "reels_start": 0,  # 릴스 탭은 켠 뒤에 올라온 것만 받습니다
     "off_at": 0, "checked": 0, "saved_at": 0, "error": "",
     "queue": [],  # 아직 받지 못한 새 글: {"code", "video", "tries"}
     "seen": [],  # 이미 살펴본 글의 코드(받았든 안 받았든)
@@ -95,7 +100,8 @@ def _load() -> dict:
         d = {"accounts": []}
     # 다음 버전에서 항목이 늘어도 예전 파일을 그대로 읽을 수 있게 기본값을 채웁니다.
     accounts = [copy.deepcopy(_ACCOUNT) | a for a in d["accounts"] if isinstance(a, dict) and a.get("name")]
-    return {"accounts": accounts, "wifi": bool(d.get("wifi", True)), "paused": d.get("paused") or ""}
+    return {"accounts": accounts, "wifi": bool(d.get("wifi", True)), "paused": d.get("paused") or "",
+            "hours": d["hours"] if d.get("hours") in HOURS else DEFAULT_HOURS}
 
 
 @contextmanager
@@ -118,12 +124,13 @@ def _logged_in() -> bool:
 def status() -> dict:
     """화면에 보여 줄 상태."""
     state = _load()
-    shown = ("name", "album", "folder", "photos", "on", "error", "saved_at")
+    shown = ("name", "album", "folder", "photos", "reels", "on", "error", "saved_at")
     pause = PAUSES.get(state["paused"])
     return {
         "accounts": [{k: a[k] for k in shown} for a in state["accounts"]],
         "max": MAX_ACCOUNTS,
         "wifi": state["wifi"],
+        "hours": state["hours"],
         "login": _logged_in(),
         "running": _running,
         "checked": max((a["checked"] for a in state["accounts"]), default=0),
@@ -174,6 +181,7 @@ def _options(args: dict, name: str) -> dict:
         "album": clean_album(args.get("album"), name),
         "folder": folder if folder in FOLDERS else FOLDERS[0],
         "photos": bool(args.get("photos")),
+        "reels": bool(args.get("reels")),
     }
 
 
@@ -199,7 +207,10 @@ def _existing(state: dict, args: dict) -> dict:
 def _update(args: dict) -> None:
     with _edit() as state:
         account = _existing(state, args)
-        account.update(_options(args, account["name"]))
+        options = _options(args, account["name"])
+        if options["reels"] and not account["reels"]:
+            account["reels_start"] = int(time.time())
+        account.update(options)
         if not account["photos"]:  # 사진을 끄면, 기다리던 사진 글도 받지 않습니다
             account["queue"] = [q for q in account["queue"] if q["video"]]
 
@@ -238,13 +249,20 @@ def _set_wifi(args: dict) -> None:
         state["wifi"] = bool(args.get("on"))
 
 
+def _set_hours(args: dict) -> None:
+    if args.get("hours") not in HOURS:
+        raise IgError("고를 수 없는 간격이에요.", 400)
+    with _edit() as state:
+        state["hours"] = args["hours"]
+
+
 def _resume(args: dict) -> None:
     with _edit() as state:
         state["paused"] = ""
 
 
 _ACTIONS = {"add": _add, "update": _update, "toggle": _toggle, "remove": _remove, "undo_remove": _undo_remove,
-            "wifi": _set_wifi, "resume": _resume}
+            "wifi": _set_wifi, "hours": _set_hours, "resume": _resume}
 
 
 def action(kind: str, args_json: str = "{}") -> dict:
@@ -260,9 +278,9 @@ def action(kind: str, args_json: str = "{}") -> dict:
 
 
 def plan() -> dict:
-    """주기 확인을 걸어 둘 필요가 있는지와 네트워크 조건."""
+    """주기 확인을 걸어 둘 필요가 있는지와 간격, 네트워크 조건."""
     state = _load()
-    return {"active": any(a["on"] for a in state["accounts"]), "wifi": state["wifi"]}
+    return {"active": any(a["on"] for a in state["accounts"]), "wifi": state["wifi"], "hours": state["hours"]}
 
 
 def wait_reason() -> dict:
@@ -316,10 +334,18 @@ def check(name: str) -> dict:
     account = _ready(name)
     if account is None:
         return {"posts": []}
+    reels_error = None
     try:
         try:
             user_id = account["id"] or _user_id(name)
-            found = _new_posts(user_id, account)
+            found = _new_posts(_feed_page, user_id, account["seen"], account["start"])
+            if account["reels"]:
+                time.sleep(PAGE_GAP)
+                try:
+                    reels = _new_posts(_reels_page, user_id, account["seen"], max(account["start"], account["reels_start"]))
+                    found = sorted({p["code"]: p for p in reels + found}.values(), key=lambda p: p["time"])
+                except IgError as e:  # 릴스 탭만 안 되면 일반 게시물은 그대로 받습니다
+                    reels_error = e
         except (Pause, IgError):
             raise
         except Exception as e:  # 한 계정의 뜻밖의 응답 때문에 다른 계정까지 못 보는 일이 없게
@@ -344,8 +370,12 @@ def check(name: str) -> dict:
             current["seen"].append(post["code"])
             if (post["video"] or current["photos"]) and not igdl.is_saved(post["code"]):
                 current["queue"].append({"code": post["code"], "video": post["video"], "tries": 0})
-        current.update(id=user_id, checked=int(time.time()), error="", seen=current["seen"][-KEEP_SEEN:])
-        return {"posts": [q["code"] for q in current["queue"]]}
+        current.update(id=user_id, checked=int(time.time()), error=REELS_FAILED if reels_error else "",
+                       seen=current["seen"][-KEEP_SEEN:])
+        result = {"posts": [q["code"] for q in current["queue"]]}
+    if reels_error:
+        result |= {"error": REELS_FAILED, "detail": f"{reels_error.message} {reels_error.detail}".strip()}
+    return result
 
 
 def target(name: str) -> dict:
@@ -393,27 +423,42 @@ def _user_id(name: str) -> str:
     return m[1]
 
 
-def _new_posts(user_id: str, account: dict) -> list[dict]:
-    """시작 시각 뒤에 올라왔고 아직 살펴보지 않은 글(오래된 것부터)."""
-    seen = set(account["seen"])
+def _feed_page(user_id: str, cursor: str) -> tuple[dict, str]:
+    """프로필 화면의 게시물 목록 한 쪽과 다음 쪽 표시(마지막이면 빈 문자열)."""
+    data = _get(f"/api/v1/feed/user/{user_id}/", {"count": PAGE_SIZE, **({"max_id": cursor} if cursor else {})})
+    return data, data.get("next_max_id") or "" if data.get("more_available") else ""
+
+
+def _reels_page(user_id: str, cursor: str) -> tuple[dict, str]:
+    """릴스 탭 목록 한 쪽. 글이 media 안에 한 겹 더 싸여 있는 것 말고는 게시물 목록과 같습니다."""
+    form = {"target_user_id": user_id, "page_size": str(PAGE_SIZE), "include_feed_video": "true"}
+    data = _get("/api/v1/clips/user/", form=form | ({"max_id": cursor} if cursor else {}))
+    items = data.get("items")
+    if isinstance(items, list):
+        data["items"] = [i.get("media") if isinstance(i, dict) else None for i in items]
+    paging = data.get("paging_info") or {}
+    return data, paging.get("max_id") or "" if paging.get("more_available") else ""
+
+
+def _new_posts(read_page, user_id: str, seen: list[str], start: int) -> list[dict]:
+    """start 뒤에 올라왔고 아직 살펴보지 않은 글(오래된 것부터)."""
     found: dict[str, dict] = {}
     cursor = ""
     for page in range(MAX_PAGES):
         if page:
             time.sleep(PAGE_GAP)
-        data = _get(f"/api/v1/feed/user/{user_id}/", {"count": PAGE_SIZE, **({"max_id": cursor} if cursor else {})})
+        data, cursor = read_page(user_id, cursor)
         items = data.get("items")
         posts = [p for p in map(_post, items) if p] if isinstance(items, list) else []
         if not posts and (items or items is None):
             raise IgError("인스타그램 응답 형식이 바뀐 것 같아요. 앱 업데이트가 필요해요.", 502, f"항목: {sorted(data)[:20]}")
         if not posts and (data.get("user") or {}).get("is_private"):
             raise IgError(PRIVATE, 403)
-        new = {p["code"]: p for p in posts if p["time"] > account["start"] and p["code"] not in seen}
+        new = {p["code"]: p for p in posts if p["time"] > start and p["code"] not in seen}
         found.update(new)
         # 새 글이 아닌 것이 나오면 그 뒤는 볼 필요가 없습니다. 맨 앞에 고정한 글은 날짜 순서가 아니라서 빼고 봅니다.
         reached_old = any(p["code"] not in new for p in posts if not p["pinned"])
-        cursor = data.get("next_max_id") or ""
-        if reached_old or not cursor or not data.get("more_available"):
+        if reached_old or not cursor:
             break
     return sorted(found.values(), key=lambda p: p["time"])
 
@@ -428,14 +473,14 @@ def _post(item) -> dict | None:
             "code": item["code"],
             "time": int(item["taken_at"]),
             "video": any(m.get("media_type") == 2 for m in media),  # 1: 사진, 2: 영상, 8: 여러 장
-            "pinned": bool(item.get("timeline_pinned_user_ids")),
+            "pinned": bool(item.get("timeline_pinned_user_ids") or item.get("clips_tab_pinned_user_ids")),
         }
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
 
 
-def _get(path: str, params: dict | None = None, html: bool = False):
-    """로그인한 계정으로 GET 한 번. 멈춰야 하는 응답이면 Pause, 그 밖의 실패는 IgError."""
+def _get(path: str, params: dict | None = None, html: bool = False, form: dict | None = None):
+    """로그인한 계정으로 요청 한 번(form을 주면 POST, 아니면 GET). 멈춰야 하는 응답이면 Pause, 그 밖의 실패는 IgError."""
     cookies = igdl.cookie_values()
     headers = {
         "User-Agent": igdl.USER_AGENT,
@@ -448,8 +493,11 @@ def _get(path: str, params: dict | None = None, html: bool = False):
     else:
         headers |= {"Accept": "*/*", "X-IG-App-ID": APP_ID, "X-CSRFToken": cookies.get("csrftoken", ""),
                     "X-Requested-With": "XMLHttpRequest"}
+    if form:
+        headers["Origin"] = BASE
     try:
-        r = requests.get(BASE + path, params=params, headers=headers, timeout=20, allow_redirects=False)
+        r = requests.request("POST" if form else "GET", BASE + path, params=params, data=form, headers=headers, timeout=20,
+                             allow_redirects=False)
     except requests.RequestException as e:
         raise IgError("인스타그램에 연결하지 못했어요.", 503, f"{type(e).__name__}: {e}") from e
 

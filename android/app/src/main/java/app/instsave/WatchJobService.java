@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 자동 저장: 약 6시간마다 안드로이드가 깨우면, 정해 둔 계정의 새 게시물을 확인해 갤러리에 저장합니다.
+ * 자동 저장: 정해 둔 간격(처음에는 6시간)마다 안드로이드가 깨우면, 정해 둔 계정의 새 게시물을 확인해 갤러리에 저장합니다.
  * 무엇을 받을지와 언제 멈출지는 watch.py가 정하고, 여기서는 순서대로 간격을 두고 실행만 합니다.
  *
  * 안드로이드 12부터는 화면이 꺼진 상태에서 포그라운드 서비스(SaveService)를 시작할 수 없어서, 이 작업 안에서 바로 저장합니다.
@@ -33,9 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class WatchJobService extends JobService {
     private static final int JOB_PERIODIC = 1;
     private static final int JOB_NOW = 2;
-    private static final long PERIOD_MS = 6 * 60 * 60 * 1000L;
-    /** 주기의 마지막 2시간 안에서 안드로이드가 폰이 깨어 있을 때를 골라 실행합니다. */
-    private static final long FLEX_MS = 2 * 60 * 60 * 1000L;
+    private static final long HOUR_MS = 60 * 60 * 1000L;
 
     private static final long MAX_RUN_MS = 8 * 60 * 1000L;
     private static final int MAX_POSTS = 20;
@@ -65,12 +63,14 @@ public class WatchJobService extends JobService {
                 return;
             }
             boolean wifi = plan.getBoolean("wifi");
+            long period = plan.getInt("hours") * HOUR_MS;
             JobInfo current = scheduler.getPendingJob(JOB_PERIODIC);
-            if (current != null && current.getRequiredNetwork() != null
+            if (current != null && current.getIntervalMillis() == period && current.getRequiredNetwork() != null
                     && current.getRequiredNetwork().hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == wifi) {
-                return; // 다시 걸면 6시간을 처음부터 세므로, 바뀐 것이 없으면 그대로 둡니다
+                return; // 다시 걸면 간격을 처음부터 세므로, 바뀐 것이 없으면 그대로 둡니다
             }
-            scheduler.schedule(job(context, JOB_PERIODIC, wifi).setPeriodic(PERIOD_MS, FLEX_MS).setPersisted(true).build());
+            // 간격의 마지막 1/3 안에서 안드로이드가 폰이 깨어 있을 때를 골라 실행합니다.
+            scheduler.schedule(job(context, JOB_PERIODIC, wifi).setPeriodic(period, period / 3).setPersisted(true).build());
         } catch (Exception e) {
             PyHost.api(context).callAttr("log_error", "자동 저장", "", "확인을 예약하지 못했어요", e.toString());
         }
