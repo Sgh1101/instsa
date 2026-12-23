@@ -19,6 +19,7 @@ SID = "12345678901%3AabcDEFghiJKL%3A27%3AAYfSignatureValue123"
 CSRF = "csrfTOKENcsrfTOKEN1234"
 START = 1_800_000_000  # 계정을 추가한 시각
 PAGE = "/nasa/"
+REELS_PAGE = "/nasa/reels/"
 FEED, REELS = watch.POSTS_QUERY, watch.REELS_QUERY  # 둘 다 /graphql/query 로 가고, 요청 이름으로 구분합니다
 OLD_FEED = "/api/v1/feed/user/77/"
 OLD_REELS = "/api/v1/clips/user/"
@@ -38,7 +39,7 @@ class FakeInstagram:
         self.calls = []
         self.headers = []
         self.forms = []
-        self.routes = {PAGE: (200, page()), "/esa/": (200, page("88")), FEED: (200, feed(post("OLD", -5)))}
+        self.routes = {PAGE: (200, page()), REELS_PAGE: (200, page()), "/esa/": (200, page("88")), FEED: (200, feed(post("OLD", -5)))}
 
     def paths(self):
         return [path for path, _ in self.calls]
@@ -118,7 +119,7 @@ def clock(monkeypatch, tmp_path):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(igdl, "VIDEO_FORMAT", igdl.VIDEO_FORMAT)
     monkeypatch.setattr(android_api, "_lib", None)
-    for name, value in (("_running", False), ("_paused_before", False), ("_removed", None), ("_page", None)):
+    for name, value in (("_running", False), ("_paused_before", False), ("_removed", None), ("_page", None), ("_scans", {})):
         monkeypatch.setattr(watch, name, value)
 
     class Clock:
@@ -375,8 +376,40 @@ def test_reels_tab_adds_reels_missing_from_the_profile_once(instagram):
     instagram.routes[REELS] = (200, reels(pinned, post("ONLY", 40), post("BOTH", 30), post("OLD", -1), cursor="p2"))
     assert watch.check("nasa") == {"posts": ["BOTH", "ONLY"]}
     path, form = instagram.calls[-1]
-    assert (path, form["data"]["target_user_id"], len(instagram.calls)) == (REELS, "77", 3)
+    assert (path, form["data"]["target_user_id"], instagram.paths()) == (REELS, "77", [PAGE, FEED, REELS_PAGE, REELS])
     assert instagram.headers[-1]["X-CSRFToken"] == CSRF
+
+
+def test_reels_query_details_come_from_the_reels_page(instagram, monkeypatch):
+    # 실제 폰에서 missing_required_variable_value로 거절됨: 추가 항목은 릴스 탭 페이지의 스크립트에만 있음
+    monkeypatch.setattr(watch, "SCRIPTS", watch.BASE + "/rsrc.php/")
+    instagram.routes[REELS_PAGE] = (200, page(scripts=f'<link href="{watch.BASE}/rsrc.php/r.js"/>'))
+    # 프로필 페이지에는 릴스 요청의 번호만 있음. 이것만 믿고 릴스 탭 페이지를 건너뛰면 안 됨
+    instagram.routes[PAGE] = (200, page(scripts=f'<link href="{watch.BASE}/rsrc.php/p.js"/>'))
+    instagram.routes["/rsrc.php/p.js"] = (200, f'__d("{REELS}_instagramRelayOperation",[],(function(t,n,r,o,a,i){{a.exports="777"}}),null);')
+    instagram.routes["/rsrc.php/r.js"] = (200, (
+        f'__d("{REELS}.graphql",["{REELS}_instagramRelayOperation"],(function(){{}}),null);'
+        f'__d("{REELS}$Parameters",["PolarisNew.relayprovider"],(function(){{}}),null);'
+        f'__d("{REELS}_instagramRelayOperation",[],(function(t,n,r,o,a,i){{a.exports="777"}}),null);'))
+
+    def answer(variables):
+        if variables.get("__relay_internal__pv__PolarisNewrelayprovider") is not True:
+            return 200, {"errors": [{"message": "A server error missing_required_variable_value occured."}]}
+        return 200, reels(post("R"))
+    instagram.routes[REELS] = answer
+    add(reels=True)
+    assert watch.check("nasa") == {"posts": ["R"]} and instagram.forms[-1]["doc_id"] == "777"
+    watch.check("nasa")
+    assert instagram.paths().count(REELS_PAGE) == 1  # 한 번 찾으면 기억함
+
+
+def test_failing_reels_query_is_not_looked_up_again_for_every_account(instagram):
+    instagram.routes[REELS] = (200, {"errors": [{"message": "missing_required_variable_value"}]})
+    add(reels=True)
+    add("esa", reels=True)
+    watch.check("nasa"), watch.check("esa")
+    assert sum(p.endswith("/reels/") for p in instagram.paths()) == 1
+    assert "추가 항목 []" in account()["detail"]
 
 
 def test_reels_tab_reads_the_next_page_while_everything_is_new(instagram):

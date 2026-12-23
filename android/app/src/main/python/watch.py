@@ -77,6 +77,7 @@ _LOCK = threading.Lock()
 _running = False
 _paused_before = False  # 이번 확인을 시작할 때 이미 멈춰 있었는가(같은 알림을 되풀이하지 않으려고)
 _page = None  # 마지막으로 연 프로필 페이지에서 얻은 값(목록 요청에 필요). 저장하지 않습니다
+_scans: dict[str, tuple] = {}  # 요청 이름 → (찾은 시각, 찾은 번호와 추가 항목). 실패해도 계정마다 다시 찾지 않으려고
 _removed = None  # 방금 지운 계정과 그 자리('되돌리기'용)
 
 
@@ -453,15 +454,19 @@ def _open_page(name: str) -> str:
     lsd = tokens.get("l") or _first(r'"LSD",\[\],\{"token":"([^"]+)"', text)
     dtsg = tokens.get("f") or _first(r'"DTSGInitialData",\[\],\{"token":"([^"]+)"', text) or _first(
         r'"dtsg":\{"token":"([^"]+)"', text)
-    scripts = re.findall(rf'(?:href|src)="({re.escape(SCRIPTS)}[^"]+)"', text)
     _page = {"login": igdl.cookie_values().get("sessionid"), "at": time.time(), "lsd": lsd, "dtsg": dtsg,
-             "viewer": viewer[1] if viewer else "0", "scripts": [u for u in map(html.unescape, scripts) if ".js" in u]}
+             "viewer": viewer[1] if viewer else "0", "scripts": _script_urls(text)}
     # 진단용 요약. 토큰이나 로그인한 계정의 번호는 넣지 않습니다.
     title = html.unescape(_first(r"<title[^>]*>\s*([^<]*)", text)).strip()[:60]
     _page["about"] = (f"페이지 {len(text)}자, 제목 '{title}', 로그인 {'?' if not viewer else 'X' if viewer[1] == '0' else 'O'}, "
                       f"lsd {'O' if lsd else 'X'}, dtsg {'O' if dtsg else 'X'}, 스크립트 {len(_page['scripts'])}개, "
                       f"profile_id {text.count('profile_id')}번")
     return text
+
+
+def _script_urls(text: str) -> list[str]:
+    urls = re.findall(rf'(?:href|src)="({re.escape(SCRIPTS)}[^"]+)"', text)
+    return [u for u in map(html.unescape, urls) if ".js" in u]
 
 
 def _first(pattern: str, text: str) -> str:
@@ -478,37 +483,45 @@ def _tokens(name: str) -> dict:
     return _page
 
 
-def _query_info(query: str, scripts: list[str]) -> dict:
+def _query_info(query: str, name: str, scripts: list[str]) -> dict:
     """요청 번호와 함께 보낼 추가 항목. 한 번 찾으면 그 번호가 거절될 때까지 다시 찾지 않습니다."""
     known = _load()["queries"].get(query)
     if known:
         return known
+    if query in _scans and 0 <= time.time() - _scans[query][0] < PAGE_KEEP:
+        return _scans[query][1]
+    if query == REELS_QUERY:  # 릴스 요청에 필요한 것은 릴스 탭 페이지의 스크립트에만 있습니다
+        time.sleep(PAGE_GAP)
+        scripts = _script_urls(_get(f"/{name}/reels/", html=True)) + scripts
     # 스크립트는 로그인과 상관없는 공개 파일이라 쿠키 없이 받습니다.
-    found: dict[str, dict] = {q: {} for q in QUERIES}
+    found: dict = {}
     for url in dict.fromkeys(scripts):
-        if all("doc" in f and "extra" in f for f in found.values()):
+        if "doc" in found and "extra" in found:
             break
         try:
             text = requests.get(url, headers={"User-Agent": igdl.USER_AGENT}, timeout=20).text
         except requests.RequestException:
             continue
-        for q, info in found.items():
-            at = text.find(f'__d("{q}_instagramRelayOperation"')
-            if at >= 0 and (m := re.search(r'exports\s*=\s*"(\d+)"', text[at:at + 600])):
-                info["doc"] = m[1]
-            if m := re.search(rf'__d\("{q}(?:\.graphql|\$Parameters)",\[([^\]]*)\]', text):
-                info["extra"] = info.get("extra") or re.findall(r'"(\w+)\.relayprovider"', m[1])
-    with _edit() as state:
-        for q, info in found.items():
-            if "doc" in info:
-                state["queries"][q] = {"doc": info["doc"], "extra": info.get("extra", [])}
-    return {"doc": found[query].get("doc", QUERIES[query]), "extra": found[query].get("extra", [])}
+        at = text.find(f'__d("{query}_instagramRelayOperation"')
+        if at >= 0 and (m := re.search(r'exports\s*=\s*"(\d+)"', text[at:at + 600])):
+            found["doc"] = m[1]
+        # 같은 요청의 모듈이 여럿이고 일부에는 추가 항목이 없으므로 모두 모읍니다.
+        for listed in re.findall(rf'__d\("{query}(?:\.graphql|\$Parameters)",\[([^\]]*)\]', text):
+            names = re.findall(r'"(\w+)\.relayprovider"', listed)
+            if names:
+                found["extra"] = names
+    info = {"doc": found.get("doc", QUERIES[query]), "extra": found.get("extra", [])}
+    if found:
+        with _edit() as state:
+            state["queries"][query] = info
+    _scans[query] = (time.time(), info)
+    return info
 
 
 def _graphql(query: str, root: str, name: str, variables: dict) -> tuple[dict, str]:
     """목록 한 쪽을 {"items": [...]} 모양으로, 다음 쪽 표시와 함께 돌려줍니다."""
     page = _tokens(name)
-    info = _query_info(query, page["scripts"])
+    info = _query_info(query, name, page["scripts"])
     # 웹 화면이 켜 두는 기능 표시. 로그인한 사람은 검색 로봇이 아니므로 그것만 끕니다.
     flags = {f"__relay_internal__pv__{x}relayprovider": x != "PolarisSEOIsCrawler" for x in info["extra"]}
     form = {
@@ -530,7 +543,7 @@ def _graphql(query: str, root: str, name: str, variables: dict) -> tuple[dict, s
     except IgError as e:
         if e.status == 502:  # 요청 번호나 토큰이 낡았을 수 있으니 다음에는 새로 찾습니다
             global _page
-            e.detail = f"{e.detail} [{page['about']}]"
+            e.detail = f"{e.detail} [{page['about']}; 요청 번호 {info['doc']}, 추가 항목 {info['extra']}]"
             _page = None
             with _edit() as state:
                 state["queries"].pop(query, None)
