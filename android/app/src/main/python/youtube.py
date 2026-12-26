@@ -9,11 +9,12 @@ import shutil
 import unicodedata
 from datetime import datetime
 from pathlib import Path
+from typing import Iterator
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import requests
 import yt_dlp
-from yt_dlp.utils import DownloadError
+from yt_dlp.utils import DownloadError, YoutubeDLError
 
 import igdl
 from igdl import IgError
@@ -140,16 +141,32 @@ def list_posts(name: str, kind: str) -> dict:
         raise IgError(NOT_FOUND, 404, error.detail) if error.status == 404 else error from e
     entries = [e for e in (info or {}).get("entries") or [] if e and re.fullmatch(_ID, e.get("id") or "")]
     times = _times(playlist, info.get("channel_id")) if entries else {}
-    posts = []
-    for e in entries:
-        thumb = igdl._small_thumbnail(e) or {}
-        posts.append({
-            "code": "yt_" + e["id"], "time": times.get(e["id"]) or int(e.get("timestamp") or 0), "kind": kind,
-            "title": (e.get("title") or "")[:120], "thumb": thumb.get("url") or f"https://i.ytimg.com/vi/{e['id']}/hqdefault.jpg",
-            "duration": int(e.get("duration") or 0),
-            "wait": e.get("live_status") in ("is_upcoming", "is_live", "post_live"),  # 끝나거나 공개된 뒤에 받습니다
-        })
-    return {"title": info.get("channel") or "", "uploader": _name_from(info), "posts": posts}
+    return {"title": info.get("channel") or "", "uploader": _name_from(info), "posts": [_post(e, kind, times) for e in entries]}
+
+
+def _post(e: dict, kind: str, times: dict[str, int]) -> dict:
+    thumb = igdl._small_thumbnail(e) or {}
+    return {
+        "code": "yt_" + e["id"], "time": times.get(e["id"]) or int(e.get("timestamp") or 0), "kind": kind,
+        "title": (e.get("title") or "")[:120], "thumb": thumb.get("url") or f"https://i.ytimg.com/vi/{e['id']}/hqdefault.jpg",
+        "duration": int(e.get("duration") or 0),
+        "wait": e.get("live_status") in ("is_upcoming", "is_live", "post_live"),  # 끝나거나 공개된 뒤에 받습니다
+    }
+
+
+def open_list(name: str, kind: str) -> tuple[dict, Iterator[dict]]:
+    """채널의 한 종류를 끝까지 볼 수 있는 목록. 꺼내는 만큼만 유튜브에 묻습니다."""
+    tab, playlist = KINDS[kind]
+    ydl = _ydl(extract_flat=True, noplaylist=False, extractor_args={"youtubetab": {"approximate_date": [""]}})
+    try:
+        info = ydl.extract_info(f"{channel_url(name)}/{tab}", download=False, process=False) or {}
+    except YoutubeDLError as e:
+        if "does not have a" in str(e):
+            return {}, iter(())
+        error = _translate(str(e))
+        raise IgError(NOT_FOUND, 404, error.detail) if error.status == 404 else error from e
+    times = _times(playlist, info.get("channel_id"))
+    return info, (_post(e, kind, times) for e in info.get("entries") or () if e and re.fullmatch(_ID, e.get("id") or ""))
 
 
 def _times(playlist: str, channel_id: str | None) -> dict[str, int]:

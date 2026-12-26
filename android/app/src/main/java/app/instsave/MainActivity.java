@@ -23,7 +23,7 @@ import android.widget.Toast;
 
 import com.chaquo.python.PyObject;
 
-import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -106,6 +106,11 @@ public class MainActivity extends Activity {
                 js("window.__watchChanged && window.__watchChanged()");
             }
         };
+        SaveService.onBulk = () -> {
+            if (!isDestroyed()) {
+                js("window.__bulkChanged && window.__bulkChanged()");
+            }
+        };
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -173,6 +178,9 @@ public class MainActivity extends Activity {
 
     private WebResourceResponse apiResponse(String method, String path, String query) {
         try {
+            if (path.startsWith("/api/bulk/")) {
+                Gallery.tellPython(this); // 받은 것과 지운 것을 가려낼 수 있게
+            }
             List<PyObject> r = api.callAttr("handle", method, path, query == null ? "" : query).asList();
             return response(r.get(0).toInt(), r.get(1).toString(), r.get(2).toJava(byte[].class));
         } catch (Exception e) {
@@ -253,24 +261,28 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** 링크 여러 개를 한꺼번에 백그라운드 저장. 묶음 번호를 돌려줍니다(0이면 시작 못 함). */
+        /** 여러 개 받기의 줄을 바꾸고(bulk.py의 action), 받을 것이 있으면 서비스를 움직입니다. 결과는 JSON입니다. */
         @JavascriptInterface
-        public int saveBatch(String urlsJson, boolean skipSaved) {
-            try {
-                JSONArray urls = new JSONArray(urlsJson);
-                int n = Math.min(urls.length(), MAX_BATCH);
-                if (n == 0) {
-                    return 0;
-                }
-                runOnUiThread(() -> Permissions.askNotificationsOnce(MainActivity.this));
-                int batch = SaveService.registerBatch(n);
-                for (int i = 0; i < n; i++) {
-                    SaveService.enqueueInBatch(MainActivity.this, batch, urls.getString(i), skipSaved);
-                }
-                return batch;
-            } catch (Exception e) {
-                return 0;
+        public String bulk(String kind, String argsJson) {
+            if ("start".equals(kind)) {
+                Gallery.tellPython(MainActivity.this);
             }
+            String result = api.callAttr("bulk_call", "action", kind, argsJson).toString();
+            boolean run = false;
+            try {
+                run = !"status".equals(kind) && "run".equals(new JSONObject(result).getJSONObject("job").getString("state"));
+            } catch (JSONException ignored) {
+                // 파이썬이 만든 JSON이라 생기지 않습니다
+            }
+            if (run) {
+                runOnUiThread(() -> {
+                    Permissions.askNotificationsOnce(MainActivity.this);
+                    if (SaveService.appVisible) { // 화면이 꺼진 뒤라면 시작할 수 없습니다. 다음에 앱을 열 때 이어집니다
+                        SaveService.startBulk(MainActivity.this);
+                    }
+                });
+            }
+            return result;
         }
 
         /** '저장한 프로필'에서 지우기. 이 계정의 저장 기록(이미 받음 표시 포함)을 지웁니다. 갤러리의 파일은 그대로입니다. */
@@ -564,6 +576,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         SaveService.listener = null;
         WatchJobService.onChange = null;
+        SaveService.onBulk = null;
         pool.shutdown();
         if (web != null) {
             web.destroy();
