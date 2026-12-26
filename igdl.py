@@ -161,6 +161,23 @@ def clear_cookies() -> None:
     _stored_cookie_file().unlink(missing_ok=True)
 
 
+def cookie_values() -> dict[str, str]:
+    """등록된 로그인 쿠키(이름 → 값). 등록하지 않았으면 빈 dict. 화면이나 오류 메시지로 내보내지 마세요."""
+    path = _cookie_file()
+    if not path:
+        return {}
+    jar = http.cookiejar.MozillaCookieJar()
+    try:
+        jar.load(str(path), ignore_discard=True, ignore_expires=True)
+    except (OSError, http.cookiejar.LoadError) as e:
+        raise _cookie_file_error(e) from e
+    return {c.name: c.value or "" for c in jar}
+
+
+def _cookie_file_error(e: Exception) -> IgError:
+    return IgError(f"저장된 쿠키 파일을 읽지 못했어요. 다시 등록해 주세요. ({e.__class__.__name__})", 500)
+
+
 # ---- 저장 기록 ---------------------------------------------------------------
 # 받은 게시물(code → 계정, 시각)을 data_dir/library.json에 남깁니다. 이미 받은 게시물을 건너뛰고,
 # '저장한 프로필' 목록(받은 게시물의 계정별 묶음)을 만드는 데 씁니다. 화면이 없는 백그라운드 저장에서도
@@ -180,14 +197,18 @@ def _load_library() -> dict:
     return d if isinstance(d, dict) and isinstance(d.get("saved"), dict) else {"saved": {}}
 
 
-def _write_library(lib: dict) -> None:
-    path = _library_path()
+def write_private_json(path: Path, obj) -> None:
+    """앱 데이터를 본인만 읽을 수 있는 권한으로, 쓰다가 끊겨도 깨지지 않게(바꿔치기) 저장합니다."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(lib, f, ensure_ascii=False)
+        json.dump(obj, f, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+def _write_library(lib: dict) -> None:
+    write_private_json(_library_path(), lib)
 
 
 _CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -248,6 +269,13 @@ def _prune_thumbs(lib: dict) -> None:
         lib["saved"][code]["th"] = ""
 
 
+def page_url(code: str) -> str:
+    """저장 기록의 코드 → 원래 주소. 유튜브 영상(앱 전용)은 코드 앞에 yt_가 붙어 있습니다."""
+    if re.fullmatch(r"yt_[A-Za-z0-9_-]{11}", code):
+        return f"https://www.youtube.com/watch?v={code[3:]}"
+    return f"https://www.instagram.com/p/{code}/"
+
+
 def recent(limit: int = 30, uploader: str | None = None) -> list[dict]:
     """최근에 받은 게시물(최신순). uploader를 주면 그 계정의 것만."""
     items = []
@@ -257,7 +285,7 @@ def recent(limit: int = 30, uploader: str | None = None) -> list[dict]:
         items.append({
             "code": code, "uploader": v.get("u", ""), "t": int(v.get("t", 0)), "count": int(v.get("n", 0)),
             "kind": v.get("k", ""), "thumb": bool(v.get("th")), "uri": v.get("uri", ""), "mime": v.get("mime", ""),
-            "url": f"https://www.instagram.com/p/{code}/",
+            "url": page_url(code),
         })
     items.sort(key=lambda i: i["t"], reverse=True)
     return items[: max(1, min(int(limit), 200))]
@@ -311,7 +339,7 @@ def _ydl(opts: dict) -> yt_dlp.YoutubeDL:
         try:
             ydl.cookiejar.load(str(path), ignore_discard=True, ignore_expires=True)
         except (OSError, http.cookiejar.LoadError) as e:
-            raise IgError(f"저장된 쿠키 파일을 읽지 못했어요. 다시 등록해 주세요. ({e.__class__.__name__})", 500) from e
+            raise _cookie_file_error(e) from e
     return ydl
 
 
@@ -465,10 +493,12 @@ def _download_image(url: str, dest_stem: Path) -> Path:
     return path
 
 
-def fetch_post(raw_url: str, dest: Path, only: int | None = None, meta: dict | None = None) -> list[tuple[int, Path]]:
+def fetch_post(raw_url: str, dest: Path, only: int | None = None, meta: dict | None = None,
+               videos_only: bool = False) -> list[tuple[int, Path]]:
     """게시물의 영상·사진을 dest에 저장하고 (항목 번호, 파일 경로) 목록을 돌려줍니다.
 
-    only를 주면 캐러셀의 해당 번호(1부터) 항목만 받습니다. meta를 주면 {"code", "uploader"}를 채워 줍니다.
+    only를 주면 캐러셀의 해당 번호(1부터) 항목만, videos_only면 사진을 빼고 영상만 받습니다.
+    meta를 주면 {"code", "uploader"}를 채워 줍니다.
     """
     url = normalize_url(raw_url)
     dest.mkdir(parents=True, exist_ok=True)
@@ -508,13 +538,15 @@ def fetch_post(raw_url: str, dest: Path, only: int | None = None, meta: dict | N
                     if not files:
                         raise IgError(f"{n}번 영상을 내려받지 못했습니다.", 502)
                     results.append((n, files[0]))
-                else:
+                elif not videos_only:
                     thumb = _best_thumbnail(entry)
                     if not thumb:
                         raise IgError(f"{n}번 사진 주소를 찾지 못했습니다.", 502)
                     results.append((n, _download_image(thumb["url"], dest / str(n))))
     except DownloadError as e:
         raise _translate(str(e)) from e
+    if not results:
+        raise IgError("이 게시물에는 받을 영상이 없어요.", 404)
     return results
 
 

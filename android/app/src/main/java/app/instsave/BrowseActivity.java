@@ -40,6 +40,8 @@ public class BrowseActivity extends Activity {
     /** /p/코드, /reel/코드, /tv/코드 (앞에 /계정이름 이 붙어도 됨). /reels/ 같은 목록 화면은 제외합니다. */
     private static final Pattern POST_PATH = Pattern.compile("^(?:/[A-Za-z0-9_.]+)?/(p|reel|tv)/([A-Za-z0-9_-]+)(?:/.*)?$");
     private static final Pattern PROFILE_PATH = Pattern.compile("^/([A-Za-z0-9_.]{1,30})/?$");
+    private static final Pattern VIDEO_PATH = Pattern.compile("^/(?:shorts|live)/([A-Za-z0-9_-]{11})/?$");
+    private static final Pattern VIDEO_ID = Pattern.compile("[A-Za-z0-9_-]{11}");
     /** 연달아 눌러도 인스타그램에 쏟아지지 않도록 저장 사이에 두는 최소 간격. */
     private static final long MIN_TAP_GAP_MS = 3000;
 
@@ -92,7 +94,12 @@ public class BrowseActivity extends Activity {
         web.setWebViewClient(new Client());
 
         String name = getIntent().getStringExtra("name");
-        web.loadUrl(name != null && name.matches("[A-Za-z0-9_.]{1,30}") ? HOME + name + "/" : HOME);
+        String page = getIntent().getStringExtra("url"); // 글 하나나 유튜브 채널을 바로 열 때
+        if (page != null && allowed(Uri.parse(page))) {
+            web.loadUrl(page);
+        } else {
+            web.loadUrl(name != null && name.matches("[A-Za-z0-9_.]{1,30}") ? HOME + name + "/" : HOME);
+        }
         SaveService.browseListener = listener;
     }
 
@@ -153,10 +160,14 @@ public class BrowseActivity extends Activity {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
     }
 
-    /** 인스타그램 안에서만 이동합니다. 다른 사이트나 인스타그램 앱을 여는 주소는 열지 않습니다. */
-    private static boolean allowed(Uri u) {
+    /** 인스타그램과 유튜브 안에서만 이동합니다. 다른 사이트나 앱을 여는 주소는 열지 않습니다. */
+    static boolean allowed(Uri u) {
+        return "https".equals(u.getScheme()) && (isHost(u, "instagram.com") || isHost(u, "youtube.com"));
+    }
+
+    private static boolean isHost(Uri u, String site) {
         String host = u.getHost();
-        return "https".equals(u.getScheme()) && host != null && (host.equals("instagram.com") || host.endsWith(".instagram.com"));
+        return host != null && (host.equals(site) || host.endsWith("." + site));
     }
 
     private class Client extends WebViewClient {
@@ -165,7 +176,7 @@ public class BrowseActivity extends Activity {
             if (!request.isForMainFrame() || allowed(request.getUrl())) {
                 return false;
             }
-            Toast.makeText(BrowseActivity.this, "인스타그램 밖의 주소는 여기서 열지 않아요", Toast.LENGTH_SHORT).show();
+            Toast.makeText(BrowseActivity.this, "다른 사이트는 여기서 열지 않아요", Toast.LENGTH_SHORT).show();
             return true;
         }
 
@@ -186,6 +197,16 @@ public class BrowseActivity extends Activity {
         Uri u = url == null ? null : Uri.parse(url);
         if (u == null || !allowed(u)) return;
         String path = u.getPath() == null ? "/" : u.getPath();
+        if (isHost(u, "youtube.com")) {
+            Matcher video = VIDEO_PATH.matcher(path);
+            String id = video.matches() ? video.group(1) : path.equals("/watch") ? u.getQueryParameter("v") : null;
+            boolean found = id != null && VIDEO_ID.matcher(id).matches();
+            kind = "";
+            code = found ? "yt_" + id : ""; // 저장 기록에 쓰는 코드(youtube.py의 code_of와 같음)
+            title.setText(found ? "영상" : "유튜브");
+            refreshButton();
+            return;
+        }
         Matcher post = POST_PATH.matcher(path);
         if (post.matches()) {
             kind = post.group(1);
@@ -210,7 +231,7 @@ public class BrowseActivity extends Activity {
         }
         saveButton.setVisibility(View.VISIBLE);
         saveButton.setEnabled(pendingBatch == 0);
-        saveButton.setText(pendingBatch != 0 ? "저장 중…" : codeSaved && forCode.equals(savedCode) ? "다시 저장" : "이 게시물 저장");
+        saveButton.setText(pendingBatch != 0 ? "저장 중…" : codeSaved && forCode.equals(savedCode) ? "다시 저장" : saveLabel());
         if (pendingBatch == 0) {
             bg.submit(() -> {
                 boolean saved;
@@ -223,7 +244,7 @@ public class BrowseActivity extends Activity {
                     if (forCode.equals(code) && pendingBatch == 0) {
                         savedCode = forCode;
                         codeSaved = saved;
-                        saveButton.setText(saved ? "다시 저장" : "이 게시물 저장");
+                        saveButton.setText(saved ? "다시 저장" : saveLabel());
                     }
                 });
             });
@@ -231,6 +252,10 @@ public class BrowseActivity extends Activity {
     }
 
     private String savedCode = "";
+
+    private String saveLabel() {
+        return kind.isEmpty() ? "이 영상 저장" : "이 게시물 저장";
+    }
 
     private void saveCurrent() {
         if (code.isEmpty() || pendingBatch != 0) return;
@@ -243,7 +268,9 @@ public class BrowseActivity extends Activity {
         Permissions.askNotificationsOnce(this);
         // 사람이 한 번 누른 게시물 하나 = 공유 → 바로 저장과 같은 요청입니다. 표준 주소로 바꿔서 보냅니다.
         pendingBatch = SaveService.registerBatch(1);
-        SaveService.enqueueInBatch(this, pendingBatch, HOME + kind + "/" + code + "/", false);
+        SaveService.enqueueInBatch(this, pendingBatch,
+                code.startsWith("yt_") && kind.isEmpty() ? "https://www.youtube.com/watch?v=" + code.substring(3)
+                        : HOME + kind + "/" + code + "/", false);
         Toast.makeText(this, "저장을 시작했어요. 계속 둘러봐도 돼요", Toast.LENGTH_SHORT).show();
         refreshButton();
     }

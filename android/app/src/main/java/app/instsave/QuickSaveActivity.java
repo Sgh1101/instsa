@@ -23,7 +23,7 @@ public class QuickSaveActivity extends Activity {
         String text = intent == null ? null : intent.getStringExtra(Intent.EXTRA_TEXT);
         String[] links = MainActivity.allLinks(text).split("\n");
         if (text == null || links.length == 0 || links[0].isEmpty()) {
-            Toast.makeText(this, "인스타그램 게시물 링크가 아니에요", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "인스타그램 게시물이나 유튜브 영상 링크가 아니에요", Toast.LENGTH_SHORT).show();
             finish();
             return;
         }

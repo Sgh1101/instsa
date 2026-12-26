@@ -1,5 +1,6 @@
 package app.instsave;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -7,6 +8,8 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
@@ -45,12 +48,17 @@ public class MainActivity extends Activity {
     static final String HOST = "app.local";
     private static final int REQ_LOGIN = 1;
     private static final int REQ_BROWSE = 2;
+    private static final int REQ_BATTERY = 3;
     /** 한 번에 쌓을 수 있는 링크 수. 너무 많이 한꺼번에 요청하면 인스타그램이 계정을 제한할 수 있습니다. */
     static final int MAX_BATCH = 30;
 
     private static final Pattern IG_LINK = Pattern.compile(
-            "https?://(?:www\\.|m\\.)?instagram\\.com/(?:[A-Za-z0-9_.]+/)?(?:p|reels?|tv)/[A-Za-z0-9_-]+/?(?:\\?[^\\s]*)?",
+            "https?://(?:(?:www\\.|m\\.)?youtube\\.com/(?:watch\\?(?:\\S*&)?v=|shorts/|live/)|youtu\\.be/)[A-Za-z0-9_-]{11}(?:[?&/#][^\\s]*)?"
+            + "|https?://(?:www\\.|m\\.)?instagram\\.com/(?:[A-Za-z0-9_.]+/)?(?:p|reels?|tv)/[A-Za-z0-9_-]+/?(?:\\?[^\\s]*)?",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern PROFILE_LINK = Pattern.compile(
+            "https?://(?:www\\.|m\\.)?instagram\\.com/[A-Za-z0-9_.]{1,30}/?(?:\\?\\S*)?(?=\\s|$)"
+            + "|https?://(?:www\\.|m\\.)?youtube\\.com/(?:@|channel/|c/|user/)\\S+", Pattern.CASE_INSENSITIVE);
 
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
     private WebView web;
@@ -70,6 +78,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
                 // 실패해도 첫 조회 때 다시 시도됩니다.
             }
+            WatchJobService.schedule(this); // 강제 종료 등으로 예약이 지워졌으면 다시 겁니다
         });
 
         web = new WebView(this);
@@ -90,6 +99,11 @@ public class MainActivity extends Activity {
                     js("window.__batch && window.__batch(" + batch + "," + done + "," + total + "," + saved + "," + skipped + ","
                             + failed + "," + stopped + "," + finished + "," + JSONObject.quote(message) + ")");
                 }
+            }
+        };
+        WatchJobService.onChange = () -> {
+            if (!isDestroyed()) {
+                js("window.__watchChanged && window.__watchChanged()");
             }
         };
         WebSettings s = web.getSettings();
@@ -296,6 +310,26 @@ public class MainActivity extends Activity {
                     new Intent(MainActivity.this, BrowseActivity.class).putExtra("name", name == null ? "" : name), REQ_BROWSE));
         }
 
+        /** 인스타그램·유튜브 주소를 앱 안에서(inside) 또는 그 앱으로 엽니다. */
+        @JavascriptInterface
+        public void openPage(String url, boolean inside) {
+            Uri u = Uri.parse(url == null ? "" : url);
+            if (!BrowseActivity.allowed(u)) {
+                return;
+            }
+            runOnUiThread(() -> {
+                if (inside) {
+                    startActivityForResult(new Intent(MainActivity.this, BrowseActivity.class).putExtra("url", url), REQ_BROWSE);
+                    return;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, u));
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "열 수 있는 앱이 없어요", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
         /** 갤러리에 저장된 파일을 갤러리/사진 앱으로 엽니다. 이 앱이 만든 MediaStore 항목만 열 수 있습니다. */
         @JavascriptInterface
         public void openSaved(String uri, String mime) {
@@ -335,6 +369,56 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String clipboardText() {
             return clipboardString();
+        }
+
+        /** 자동 저장 설정 바꾸기(watch.py의 action). 인스타그램에 요청하지 않아 바로 끝납니다. 결과는 JSON입니다. */
+        @JavascriptInterface
+        public String watch(String kind, String argsJson) {
+            String result = WatchJobService.call(MainActivity.this, "action", kind, argsJson);
+            WatchJobService.schedule(MainActivity.this);
+            if ("add".equals(kind)) {
+                runOnUiThread(() -> Permissions.askNotificationsOnce(MainActivity.this));
+            }
+            return result;
+        }
+
+        /** 방금 추가한 계정이 정말 있는지 바로 한 번 확인합니다. 끝나면 화면을 새로 고칩니다. */
+        @JavascriptInterface
+        public void watchVerify(String name) {
+            pool.submit(() -> {
+                try {
+                    WatchJobService.call(MainActivity.this, "check", name);
+                } finally {
+                    js("window.__watchChanged && window.__watchChanged(" + JSONObject.quote(name) + ")");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String watchNow() {
+            return WatchJobService.checkNow(MainActivity.this);
+        }
+
+        /** 배터리 절약에서 빠져 있는가. 아니면 안드로이드가 자동 저장을 하루 넘게 미룰 수 있습니다. */
+        @JavascriptInterface
+        public boolean batteryFree() {
+            return getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
+        }
+
+        @JavascriptInterface
+        public void askBattery() {
+            runOnUiThread(MainActivity.this::askBatteryExemption);
+        }
+    }
+
+    /** 안드로이드의 허용 창을 띄웁니다. 결정은 사용자가 그 창에서 합니다. */
+    @SuppressLint("BatteryLife") // Play 스토어 정책용 경고. 이 앱은 스토어에 올리지 않습니다
+    private void askBatteryExemption() {
+        try {
+            startActivityForResult(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())), REQ_BATTERY);
+        } catch (Exception e) {
+            Toast.makeText(this, "폰의 설정 → 애플리케이션 → 인스타 저장 → 배터리에서 ‘제한 없음’을 골라 주세요", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -430,8 +514,10 @@ public class MainActivity extends Activity {
         String links = allLinks(text);
         if (!links.isEmpty()) {
             deliver(links, "share");
+        } else if (PROFILE_LINK.matcher(text).find()) {
+            deliver(text, "profile"); // 프로필을 공유하면 자동 저장할 계정으로 추가하는 창을 엽니다
         } else {
-            Toast.makeText(this, "인스타그램 게시물 링크가 아니에요", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "인스타그램이나 유튜브 링크가 아니에요", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -443,12 +529,29 @@ public class MainActivity extends Activity {
             js("window.__cookieChanged && window.__cookieChanged()");
             js("window.__profilesChanged && window.__profilesChanged()");
         }
+        if (requestCode == REQ_LOGIN && resultCode == RESULT_OK) {
+            pool.submit(() -> WatchJobService.checkNow(this)); // 새 로그인으로 자동 저장이 되는지 바로 확인합니다
+        }
+        if (requestCode == REQ_BATTERY) {
+            js("window.__watchChanged && window.__watchChanged()");
+        }
+    }
+
+    /** 뒤로 가기는 먼저 화면(JS)에 물어봅니다. 열려 있는 창이 있으면 그것만 닫습니다. */
+    @Override
+    public void onBackPressed() {
+        web.evaluateJavascript("!!(window.__back && window.__back())", handled -> {
+            if (!"true".equals(handled) && !isDestroyed()) {
+                super.onBackPressed();
+            }
+        });
     }
 
     @Override
     protected void onStart() {
         super.onStart();
         SaveService.appVisible = true;
+        Notifications.clearAuto(this);
     }
 
     @Override
@@ -460,6 +563,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         SaveService.listener = null;
+        WatchJobService.onChange = null;
         pool.shutdown();
         if (web != null) {
             web.destroy();

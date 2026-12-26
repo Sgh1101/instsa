@@ -8,6 +8,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 화면이 꺼져도 저장 중에는 CPU가 잠들지 않게(저장하는 동안만, 최대 10분) -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 자동 저장: 인터넷(와이파이)에 연결됐을 때만 확인하고, 폰을 껐다 켜도 예약이 남아 있게 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 배터리 절약에서 빼 달라고 사용자에게 물어보는 창을 띄우는 데 필요(허용은 사용자가 그 창에서 함) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:allowBackup="false"
@@ -54,6 +59,12 @@
             android:name=".SaveService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 자동 저장: 정해 둔 간격마다 새 게시물을 확인하는 예약 작업(안드로이드만 부를 수 있음) -->
+        <service
+            android:name=".WatchJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- 인스타그램 프로필/게시물을 직접 넘겨 보면서 게시물마다 저장 버튼을 누르는 화면 -->
         <activity

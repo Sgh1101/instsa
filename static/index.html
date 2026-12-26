@@ -16,10 +16,13 @@
     --btn: linear-gradient(90deg, #d62976 0%, #a02ab5 55%, #5b51d8 100%);
     --bg: #fafafa; --card: #fff; --text: #262626; --muted: #737373; --line: #dbdbdb; --fill: #efefef;
     --accent: #d62976; --error-bg: #fff0f1; --error: #c1121f; --shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.06);
+    /* 자동 저장: 글자 버튼(--link)은 창 배경 위에서도 4.5:1, 스위치 바탕은 켜짐·꺼짐 모두 3:1 이상 */
+    --link: #c2246a; --on: #d62976; --off: #8a8a8f; --sheet: #f5f5f7; --group: #fff; --sheet-line: #dbdbdb; --sheet-muted: #6b6b6b;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #000; --card: #121212; --text: #f5f5f5; --muted: #a8a8a8; --line: #262626; --fill: #1e1e1e;
-            --accent: #ff5a9d; --error-bg: #2a1013; --error: #ff8a93; --shadow: none; }
+            --accent: #ff5a9d; --error-bg: #2a1013; --error: #ff8a93; --shadow: none;
+            --link: #ff5a9d; --on: #e0337f; --sheet: #1c1c1e; --group: #2c2c2e; --sheet-line: #48484a; --sheet-muted: #a8a8a8; }
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html { color-scheme: light dark; }
@@ -107,6 +110,10 @@
            width: min(448px, calc(100% - 32px)); padding: 14px 16px; border-radius: 14px; background: var(--error-bg); color: var(--error);
            border: 1px solid var(--error); font-size: .9rem; transition: .25s; z-index: 10; }
   #toast.show { transform: translate(-50%, 0); opacity: 1; }
+  #toast { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  #toast button { flex: none; min-height: 44px; margin: -10px -8px -10px 0; padding: 0 12px; border: 0; border-radius: 10px; background: transparent;
+                  color: var(--link); font: inherit; font-weight: 700; cursor: pointer; }
+  #toast.show button { pointer-events: auto; }
   #toast.info { background: var(--card); color: var(--text); border-color: var(--line); box-shadow: var(--shadow); }
   /* 오류 카드: 토스트는 5초 만에 사라져서 원인을 못 볼 수 있으므로, 닫을 때까지 남는 카드로 보여 줍니다 */
   .errbox { margin-top: 14px; padding: 12px 14px; border-radius: 14px; background: var(--error-bg); color: var(--error); border: 1px solid var(--error); }
@@ -165,8 +172,105 @@
   .pview .row .btn { flex: 1 1 140px; }
   .pgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .pgrid .tile, .pgrid .tile .th { width: 100%; }
+  .feed .chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 10px; padding: 2px 16px; scrollbar-width: none; }
+  .feed .chips::-webkit-scrollbar { display: none; }
+  .feed .pick { flex: none; max-width: 60vw; white-space: nowrap; }
+  .feed .pgrid { gap: 12px 6px; }
+  .fitem { position: relative; min-width: 0; }
+  .fitem .tile b { font-weight: 600; }
+  .fitem .get { position: absolute; top: 0; left: 0; width: 44px; height: 44px; padding: 6px; border: 0; background: transparent; cursor: pointer; }
+  .fitem .get span { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; }
+  .fitem .get:disabled { cursor: default; }
+  .fitem .get.done span { background: #1a7f37; }
+  .fitem .get svg { width: 18px; height: 18px; }
+  .feed .more { width: 100%; margin-top: 12px; }
+  .feed :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  .segment { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin: 0 0 16px; padding: 2px; border: 0; border-radius: 12px; background: var(--fill); }
+  .segment label { position: relative; display: grid; place-items: center; min-height: 44px; border-radius: 10px; font-weight: 600; cursor: pointer; }
+  .segment input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .segment label:has(:checked) { background: var(--card); color: var(--link); box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+  .segment label:has(:focus-visible) { outline: 2px solid var(--link); outline-offset: 2px; }
+  #wKindsField .err { margin: 0 16px 10px; }
   .pgrid .tile .th { height: auto; aspect-ratio: 1; border-radius: 10px; }
   .pview .note { margin: 12px 2px 0; color: var(--muted); font-size: .78rem; }
+
+  /* 자동 저장: 목록 */
+  .watch { margin-top: 20px; }
+  .watch, .sheet, #toast { word-break: keep-all; overflow-wrap: anywhere; }
+  .watch h2 { font-size: .95rem; margin: 0 0 8px 4px; }
+  .group { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .foot { margin: 6px 16px 16px; color: var(--muted); font-size: .8125rem; line-height: 1.4; }
+  .cell { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 52px; padding: 10px 16px;
+          border: 0; background: transparent; color: var(--text); font: inherit; font-size: 1.0625rem; line-height: 1.35; text-align: left; }
+  .cell:is(button, label) { cursor: pointer; user-select: none; }
+  .cell:is(button, label):active, .pick:active { background-color: var(--fill); }
+  .cell:disabled { opacity: .5; cursor: default; }
+  .cell + .cell, .wrow + .cell, .wrow + .wrow { background-image: linear-gradient(var(--line), var(--line)); background-size: 100% 1px;
+          background-position: 16px 0; background-repeat: no-repeat; }
+  .cell.link, .cell .link { color: var(--link); }
+  .cell.link { justify-content: flex-start; gap: 8px; }
+  .cell svg { width: 20px; height: 20px; flex: none; }
+  .cell .side { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: .9375rem; text-align: right; }
+  .cell .side svg { width: 16px; height: 16px; }
+  .wrow { display: flex; align-items: stretch; }
+  .wrow .cell { flex: 1; min-width: 0; display: block; min-height: 60px; }
+  .wrow b, .wrow small { display: block; overflow-wrap: anywhere; }
+  .wrow b { font-weight: 600; }
+  .wrow small { color: var(--muted); font-size: .8125rem; }
+  .wrow.off b { color: var(--muted); }
+  .wrow.bad small { color: var(--error); }
+  .hit { position: relative; display: flex; align-items: center; padding: 0 16px; cursor: pointer; } /* 스위치 둘레까지 눌리게 줄 높이 전체를 씀 */
+  .hit::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 1px; background: var(--line); }
+  .switch { appearance: none; -webkit-appearance: none; position: relative; flex: none; width: 50px; height: 30px; margin: 0; border-radius: 15px;
+            background: var(--off); cursor: pointer; transition: background .2s; }
+  .switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 26px; height: 26px; border-radius: 50%; background: #fff;
+                    box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .2s; }
+  .switch:checked { background: var(--on); }
+  .switch:checked::before { transform: translateX(20px); }
+  .notice { padding: 14px 16px; }
+  .notice b { display: block; font-size: 1.0625rem; line-height: 1.35; }
+  .notice p { margin: 4px 0 12px; color: var(--muted); font-size: .9375rem; line-height: 1.45; }
+  .notice .btn { min-height: 44px; }
+  #watchNotice { margin-bottom: 12px; }
+
+  /* 자동 저장: 추가·편집 창 */
+  .sheet { position: fixed; inset: auto 0 0; width: 100%; max-width: 480px; max-height: 92dvh; margin: 0 auto; padding: 0; border: 0;
+           border-radius: 20px 20px 0 0; overflow: hidden; background: var(--sheet); color: var(--text);
+           --card: var(--group); --line: var(--sheet-line); --muted: var(--sheet-muted); }
+  .sheet::backdrop { background: rgba(0,0,0,.45); }
+  body:has(.sheet[open]) { overflow: hidden; }
+  .sheet form { display: flex; flex-direction: column; max-height: 92dvh; }
+  .sheet-head { flex: none; position: relative; display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+                align-items: center; padding: 14px 6px 4px; touch-action: none; }
+  .sheet-head::before { content: ""; position: absolute; top: 6px; left: 50%; width: 36px; height: 5px; margin-left: -18px; border-radius: 3px; background: var(--off); }
+  .sheet-head h2 { margin: 0; font-size: 1.0625rem; text-align: center; overflow-wrap: anywhere; }
+  .sheet-head button { justify-self: start; min-width: 44px; min-height: 48px; padding: 0 12px; border: 0; border-radius: 12px; background: transparent;
+                       color: var(--link); font: inherit; font-size: 1.0625rem; white-space: nowrap; cursor: pointer; }
+  .sheet-head button[type=submit] { justify-self: end; font-weight: 700; }
+  .sheet-head button:active { background: var(--fill); }
+  .sheet-head button:disabled { color: var(--muted); font-weight: 400; cursor: default; }
+  .sheet-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 16px max(24px, env(safe-area-inset-bottom)); }
+  .field { margin-bottom: 16px; }
+  .field > label { display: block; margin: 0 16px 6px; font-size: .9375rem; font-weight: 600; }
+  .field .box { display: flex; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  .field .box:focus-within { border-color: var(--link); box-shadow: 0 0 0 1px var(--link); }
+  .field.bad .box { border-color: var(--error); box-shadow: 0 0 0 1px var(--error); }
+  .field input { flex: 1; min-width: 0; min-height: 48px; padding: 0 16px; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 1.0625rem; }
+  .field input::placeholder { color: var(--muted); opacity: 1; }
+  .field .clear { width: 44px; height: 44px; flex: none; border: 0; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+  .field .clear svg { width: 20px; height: 20px; }
+  .field .err { margin: 6px 16px 0; color: var(--error); font-size: .8125rem; line-height: 1.4; }
+  .picks { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 16px; }
+  .pick { min-height: 44px; max-width: 100%; padding: 0 16px; border: 1px solid var(--line); border-radius: 22px; background: var(--card); color: var(--text);
+          font: inherit; font-size: .9375rem; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .pick[aria-pressed=true] { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); color: var(--link); font-weight: 600; }
+  .cell select { appearance: none; -webkit-appearance: none; min-width: 0; min-height: 44px; margin: -6px -4px -6px 0; padding: 0 22px 0 8px; border: 0; border-radius: 8px;
+                 background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16' fill='none' stroke='%238a8a8f' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 6 3-3 3 3M3 10l3 3 3-3'/%3E%3C/svg%3E") right 2px center / 14px 18px no-repeat;
+                 color: var(--muted); font: inherit; font-size: 1.0625rem; text-align: right; text-align-last: right; text-overflow: ellipsis; cursor: pointer; }
+  .cell option { color: var(--text); background: var(--card); }
+  .cell.stop { justify-content: center; color: var(--error); }
+  .watch :focus-visible, .sheet :is(button, select, .switch):focus-visible, #toast button:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+  .watch .switch:focus-visible, .sheet .switch:focus-visible { outline-offset: 2px; }
 
   /* 로그인 설정 */
   .settings { margin-top: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
@@ -252,6 +356,43 @@
     <div id="recentRow" class="rrow"></div>
   </section>
 
+  <!-- 자동 저장하는 계정과 채널의 최근 글(앱 전용). 마지막 확인 때 받아 둔 목록입니다. -->
+  <section id="feed" class="feed recent" aria-labelledby="feedTitle" hidden>
+    <h2 id="feedTitle">새로 올라온 것</h2>
+    <div id="feedChips" class="chips" role="group" aria-label="계정 고르기"></div>
+    <div id="feedGrid" class="pgrid"></div>
+    <button id="feedMore" class="btn soft more" type="button">더 보기</button>
+  </section>
+
+  <!-- 자동 저장(앱 전용). 목록·스위치·창의 짜임새는 애플 휴먼 인터페이스 가이드라인의 원칙을 참고했습니다. -->
+  <section id="watch" class="watch" aria-labelledby="watchTitle" hidden>
+    <h2 id="watchTitle">자동 저장</h2>
+    <div id="watchEmpty" class="group notice" hidden>
+      <b>새 영상이 올라오면 알아서 저장해요</b>
+      <p>인스타그램 계정이나 유튜브 채널을 추가해 두면 정한 간격마다 확인해서, 새로 올라온 영상을 원하는 앨범에 넣어요.</p>
+      <button id="watchFirst" class="btn soft" type="button">계정 추가</button>
+    </div>
+    <div id="watchNotice" class="group notice" role="status" hidden>
+      <b id="noticeTitle"></b>
+      <p id="noticeText"></p>
+      <button id="noticeGo" class="btn soft" type="button"></button>
+      <button id="noticeClose" class="btn" type="button" style="background:transparent;color:inherit">닫기</button>
+    </div>
+    <div id="watchMain" hidden>
+      <div id="watchList" class="group">
+        <button id="watchAdd" class="cell link" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>계정 추가</button>
+      </div>
+      <p id="watchFoot" class="foot"></p>
+      <div class="group">
+        <label class="cell">확인 간격
+          <select id="watchHours"><option value="3">3시간</option><option value="6">6시간</option><option value="12">12시간</option><option value="24">하루</option></select>
+        </label>
+        <label class="cell">와이파이에서만 받기<input id="watchWifi" class="switch" type="checkbox" role="switch"></label>
+        <button id="watchNow" class="cell" type="button"><span class="link">지금 확인</span><span id="watchLast" class="side" role="status"></span></button>
+      </div>
+    </div>
+  </section>
+
   <section id="profiles" class="profiles" hidden>
     <h2>최근 저장한 프로필</h2>
     <div id="profileList" class="chips"></div>
@@ -267,6 +408,7 @@
     <div class="row">
       <button id="pvBrowse" class="btn primary" type="button" hidden>앱 안에서 둘러보기</button>
       <button id="pvOpen" class="btn soft" type="button">인스타그램에서 열기</button>
+      <button id="pvWatch" class="btn soft" type="button" hidden></button>
     </div>
     <div id="pvGrid" class="pgrid"></div>
     <p id="pvNote" class="note"></p>
@@ -306,6 +448,65 @@
 
   <footer>본인이 올렸거나 저작권자의 허락을 받은 콘텐츠만 저장하세요.<br>이용약관·저작권에 대한 책임은 사용자에게 있습니다.</footer>
 </main>
+<dialog id="sheet" class="sheet" aria-labelledby="sheetTitle">
+  <form id="sheetForm" autocomplete="off" novalidate>
+    <header id="sheetHead" class="sheet-head">
+      <button id="sheetCancel" type="button">취소</button>
+      <h2 id="sheetTitle"></h2>
+      <button id="sheetDone" type="submit"></button>
+    </header>
+    <div class="sheet-body">
+      <fieldset id="wSite" class="segment" aria-label="어디에서 받을지">
+        <label><input type="radio" name="wSite" value="instagram" checked>인스타그램</label>
+        <label><input type="radio" name="wSite" value="youtube">유튜브</label>
+      </fieldset>
+      <div id="wNameField" class="field">
+        <label id="wNameLabel" for="wName">인스타그램 계정</label>
+        <div class="box">
+          <input id="wName" type="text" inputmode="url" enterkeyhint="done" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="300"
+                 placeholder="계정 이름 또는 프로필 링크" aria-describedby="wNameErr">
+          <button id="wNameClear" class="clear" type="button" aria-label="계정 지우기" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="m8.5 8.5 7 7m0-7-7 7" stroke="var(--card)" stroke-width="2" stroke-linecap="round"/></svg></button>
+        </div>
+        <p id="wNameErr" class="err" role="alert"></p>
+      </div>
+      <div id="wPicks" class="picks" role="group" aria-label="계정 고르기" hidden></div>
+      <div id="wAlbumField" class="field">
+        <label for="wAlbum">앨범 이름</label>
+        <div class="box"><input id="wAlbum" type="text" enterkeyhint="done" autocorrect="off" spellcheck="false" maxlength="60" aria-describedby="wAlbumErr"></div>
+        <p id="wAlbumErr" class="err" role="alert"></p>
+      </div>
+      <div class="group">
+        <label class="cell">폴더
+          <select id="wFolder"><option value="auto"></option><option value="dcim">DCIM</option><option value="download">Download</option></select>
+        </label>
+        <label class="cell ig">사진도 받기<input id="wPhotos" class="switch" type="checkbox" role="switch"></label>
+      </div>
+      <p id="wPath" class="foot"></p>
+      <div id="wKindsField" class="yt">
+        <div class="group" role="group" aria-label="받을 영상">
+          <label class="cell">쇼츠<input id="wShorts" class="switch" type="checkbox" role="switch"></label>
+          <label class="cell">일반 영상<input id="wVideos" class="switch" type="checkbox" role="switch"></label>
+          <label class="cell">라이브 다시보기<input id="wLives" class="switch" type="checkbox" role="switch"></label>
+        </div>
+        <p class="foot">켠 종류에서 추가한 뒤에 올라온 것만 받아요. 라이브는 끝난 뒤에 받아요.</p>
+        <p id="wKindsErr" class="err" role="alert"></p>
+        <div class="group">
+          <label class="cell">화질
+            <select id="wHeight"><option value="1080">1080p까지</option><option value="720">720p까지</option><option value="480">480p까지</option><option value="360">360p까지</option></select>
+          </label>
+          <label class="cell">영상 길이
+            <select id="wMinutes"><option value="0">제한 없음</option><option value="3">3분까지</option><option value="10">10분까지</option><option value="30">30분까지</option><option value="60">1시간까지</option><option value="180">3시간까지</option></select>
+          </label>
+        </div>
+        <p class="foot">길이 제한보다 긴 영상은 건너뛰어요. 화질이 높고 길수록 폰 공간을 많이 써요.</p>
+      </div>
+      <div class="group ig"><label class="cell">릴스 탭도 확인<input id="wReels" class="switch" type="checkbox" role="switch" aria-describedby="wReelsNote"></label></div>
+      <p id="wReelsNote" class="foot ig">프로필에는 안 올리고 릴스 탭에만 올린 릴스도 받아요. 요청이 늘어서 로그인한 계정이 제한될 위험도 커져요.</p>
+      <div id="wSavedGroup" class="group" style="margin-bottom:16px"><button id="wSaved" class="cell link" type="button">저장한 게시물 보기</button></div>
+      <div id="wStopGroup" class="group"><button id="wStop" class="cell stop" type="button">자동 저장 그만하기</button></div>
+    </div>
+  </form>
+</dialog>
 <div id="toast" role="alert"></div>
 
 <script>
@@ -316,6 +517,14 @@ const IN_APP = !!window.AndroidBridge;
 const ICON_DL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>';
 const ICON_SPIN = '<svg class="spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.55"/></svg>';
 const IG_RE = /https?:\/\/(?:www\.|m\.)?instagram\.com\/(?:[A-Za-z0-9_.]+\/)?(?:p|reels?|tv)\/[A-Za-z0-9_-]+\/?(?:\?[^\s]*)?/i;
+
+// 유튜브는 앱에서만 받습니다(웹 버전의 서버는 인스타그램만 지원).
+const YT_RE = /https?:\/\/(?:(?:www\.|m\.)?youtube\.com\/(?:watch\?(?:\S*&)?v=|shorts\/|live\/)|youtu\.be\/)[A-Za-z0-9_-]{11}(?:[?&/#]\S*)?/i;
+const LINK_RE = IN_APP ? new RegExp(`${YT_RE.source}|${IG_RE.source}`, 'i') : IG_RE;
+const isYoutube = (name) => (name || '').startsWith('yt:');
+const shortName = (name) => (isYoutube(name) ? name.slice(3).split('/').pop() : name || '');   // yt:channel/UC… → UC…
+const pageOf = (name) => (isYoutube(name) ? 'https://www.youtube.com/' + encodeURI(name.includes('/') ? name.slice(3) : '@' + name.slice(3))
+  : 'https://www.instagram.com/' + encodeURIComponent(name) + '/');
 
 let current = null;
 let mode = 'post';   // 'post'(게시물 1개) | 'batch'(링크 묶음)
@@ -329,18 +538,26 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
 };
 
-function toast(text, kind = 'error', ms = 5000) {
+// action: {label, run} — 토스트 안의 버튼(되돌리기)
+function toast(text, kind = 'error', ms = 5000, action = null) {
   const el = $('toast');
   el.textContent = text;
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = action.label;
+    b.addEventListener('click', () => { el.classList.remove('show'); action.run(); });
+    el.append(b);
+  }
   el.className = 'show ' + (kind === 'info' ? 'info' : '');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
-function findLink(text) { const m = IG_RE.exec(text || ''); return m ? m[0] : null; }
+function findLink(text) { const m = LINK_RE.exec(text || ''); return m ? m[0] : null; }
 // 글 속의 인스타그램 링크를 모두(같은 게시물은 한 번만) 찾습니다.
-const IG_RE_ALL = new RegExp(IG_RE.source, 'gi');
-function linkCode(link) { const m = /(?:p|reels?|tv)\/([A-Za-z0-9_-]+)/i.exec(link); return m ? m[1] : link; }
+const IG_RE_ALL = new RegExp(LINK_RE.source, 'gi');
+function linkCode(link) { const m = (YT_RE.test(link) ? /(?:v=|shorts\/|live\/|youtu\.be\/)([A-Za-z0-9_-]{11})/i : /(?:p|reels?|tv)\/([A-Za-z0-9_-]+)/i).exec(link); return m ? m[1] : link; }
 function findLinks(text) {
   const seen = new Set(), out = [];
   for (const m of (text || '').matchAll(IG_RE_ALL)) {
@@ -410,8 +627,8 @@ $('errDiag').addEventListener('click', () => runDiagnosis());
 function render(post) {
   current = post;
   const name = post.uploader || post.title || '';
-  $('who').textContent = name ? '@' + name : '인스타그램';
-  $('avatar').textContent = (name[0] || 'I').toUpperCase();
+  $('who').textContent = name ? '@' + shortName(name) : '인스타그램';
+  $('avatar').textContent = (shortName(name)[0] || 'I').toUpperCase();
   const v = post.items.filter((i) => i.kind === 'video').length, p = post.items.length - v;
   $('meta').textContent = [v && `영상 ${v}`, p && `사진 ${p}`, post.saved && '이미 저장함'].filter(Boolean).join(' · ');
   const cap = $('caption');
@@ -432,7 +649,7 @@ function render(post) {
     }
     const kind = document.createElement('span');
     kind.className = 'chip kind';
-    kind.textContent = item.kind === 'video' ? `영상${item.duration ? ' · ' + Math.round(item.duration) + '초' : ''}` : '사진';
+    kind.textContent = item.kind === 'video' ? `영상${item.duration ? ' · ' + lengthText(item.duration) : ''}` : '사진';
     slide.append(kind);
     if (many) {
       const count = document.createElement('span');
@@ -458,6 +675,8 @@ function render(post) {
   $('post').hidden = false;
   showDock(true);
 }
+
+const lengthText = (sec) => { const s = Math.round(sec), m = Math.floor(s / 60); return m ? `${m}분${s % 60 ? ` ${s % 60}초` : ''}` : `${s}초`; };
 
 function showDock(on) {
   $('dock').hidden = !on;
@@ -531,7 +750,7 @@ function showBatch(links, source) {
     const li = document.createElement('li');
     const kind = document.createElement('span');
     kind.className = 'k';
-    kind.textContent = /\/reels?\//i.test(link) ? '릴스' : /\/tv\//i.test(link) ? 'IGTV' : '게시물';
+    kind.textContent = YT_RE.test(link) ? '유튜브' : /\/reels?\//i.test(link) ? '릴스' : /\/tv\//i.test(link) ? 'IGTV' : '게시물';
     const code = document.createElement('span');
     code.className = 'c';
     code.textContent = linkCode(link);
@@ -769,7 +988,7 @@ function tile(item, withWho) {
     img.addEventListener('error', () => img.remove());
     th.append(img);
   } else {
-    th.textContent = ((item.uploader || '?')[0] || '?').toUpperCase();
+    th.textContent = (shortName(item.uploader)[0] || '?').toUpperCase();
   }
   const badge = item.count > 1 ? `${item.count}장` : item.kind === 'video' ? '영상' : '';
   if (badge) {
@@ -781,7 +1000,7 @@ function tile(item, withWho) {
   b.append(th);
   if (withWho) {
     const who = document.createElement('b');
-    who.textContent = item.uploader ? '@' + item.uploader : item.code;
+    who.textContent = item.uploader ? '@' + shortName(item.uploader) : item.code;
     b.append(who);
   }
   const when = document.createElement('small');
@@ -805,7 +1024,9 @@ function renderRecent(items) {
   $('recent').hidden = !items.length || !!viewProfile;
 }
 
+let savedProfiles = [];
 function renderProfiles(list) {
+  savedProfiles = list.map((p) => p.name);
   const box = $('profileList');
   box.replaceChildren();
   $('profiles').hidden = !list.length || !!viewProfile;
@@ -817,17 +1038,17 @@ function renderProfiles(list) {
     open.className = 'pchip-open';
     open.title = '이 계정에서 저장한 게시물 보기';
     const ring = document.createElement('div'); ring.className = 'ring';
-    const av = document.createElement('div'); av.className = 'avatar'; av.textContent = (p.name[0] || '?').toUpperCase();
+    const av = document.createElement('div'); av.className = 'avatar'; av.textContent = (shortName(p.name)[0] || '?').toUpperCase();
     ring.append(av);
     const text = document.createElement('div');
-    const name = document.createElement('b'); name.textContent = '@' + p.name;
+    const name = document.createElement('b'); name.textContent = '@' + shortName(p.name);
     const sub = document.createElement('small'); sub.textContent = ` ${p.count}개 · ${relativeDay(p.last)}`;
     text.append(name, sub);
     open.append(ring, text);
     open.addEventListener('click', () => showProfile(p.name));
     const del = document.createElement('button');
     del.type = 'button'; del.className = 'pchip-del'; del.textContent = '✕';
-    del.setAttribute('aria-label', `@${p.name} 저장 기록 지우기`);
+    del.setAttribute('aria-label', `@${shortName(p.name)} 저장 기록 지우기`);
     del.addEventListener('click', () => removeProfile(p.name));
     card.append(open, del);
     box.append(card);
@@ -835,7 +1056,7 @@ function renderProfiles(list) {
 }
 
 // 프로필 보기: 이 계정에서 저장한 게시물 + 인스타그램을 열어 더 받는 버튼.
-// 계정의 게시물 목록을 앱이 자동으로 불러오지는 않습니다(인스타그램이 계정을 제한할 수 있어서).
+// 이 화면에서 계정의 게시물 목록을 앱이 자동으로 불러오지는 않습니다(인스타그램이 계정을 제한할 수 있어서).
 // 목록은 사용자가 '둘러보기'에서 직접 넘겨 보고, 게시물마다 저장 버튼을 누릅니다.
 async function renderProfileView() {
   if (!viewProfile) return;
@@ -843,30 +1064,40 @@ async function renderProfileView() {
   const items = (await getJson('/api/recent?limit=200&u=' + encodeURIComponent(name))).items;
   if (viewProfile !== name) return;          // 그 사이 닫혔거나 다른 계정으로 바뀜
   if (!items.length) return closeProfile();  // 기록을 지워서 비었음
-  $('pvAvatar').textContent = (name[0] || '?').toUpperCase();
-  $('pvName').textContent = '@' + name;
+  $('pvAvatar').textContent = (shortName(name)[0] || '?').toUpperCase();
+  $('pvName').textContent = '@' + shortName(name);
   $('pvMeta').textContent = `저장한 게시물 ${items.length}개 · 마지막 ${relativeTime(items[0].t)}`;
   $('pvGrid').replaceChildren(...items.map((i) => tile(i, false)));
 }
 function showProfile(name) {
   viewProfile = name;
   $('pvBrowse').hidden = !IN_APP;
-  $('pvNote').textContent = IN_APP
+  $('pvOpen').textContent = isYoutube(name) ? '유튜브에서 열기' : '인스타그램에서 열기';
+  $('pvNote').textContent = isYoutube(name)
+    ? '"앱 안에서 둘러보기"로 채널을 열고, 받고 싶은 영상을 열어 "이 영상 저장"을 누르세요.'
+    : IN_APP
     ? '"앱 안에서 둘러보기"로 인스타그램을 열고, 받고 싶은 게시물을 열어 "이 게시물 저장"을 누르세요. 한 번에 하나씩 누르는 방식이라 계정에 부담이 없어요.'
     : '인스타그램에서 게시물을 열어 링크를 복사하면 이 화면에서 바로 받을 수 있어요.';
   $('recent').hidden = true;
   $('profiles').hidden = true;
+  $('watch').hidden = true;
+  $('feed').hidden = true;
+  if (IN_APP) renderWatchButton();
   $('pview').hidden = false;
   renderProfileView().then(() => $('pview').scrollIntoView({ behavior: 'smooth', block: 'start' })).catch(() => closeProfile());
 }
 function closeProfile() {
   viewProfile = null;
   $('pview').hidden = true;
+  $('watch').hidden = !IN_APP;
+  renderFeed();
   loadLibrary();
 }
 $('pvBack').addEventListener('click', closeProfile);
 $('pvOpen').addEventListener('click', () => viewProfile && openProfile(viewProfile));
-$('pvBrowse').addEventListener('click', () => viewProfile && IN_APP && AndroidBridge.openBrowse(viewProfile));
+$('pvBrowse').addEventListener('click', () => {
+  if (viewProfile && IN_APP) { if (isYoutube(viewProfile)) AndroidBridge.openPage(pageOf(viewProfile), true); else AndroidBridge.openBrowse(viewProfile); }
+});
 
 let libraryTimer;
 function loadLibrary() {
@@ -882,15 +1113,444 @@ function loadLibrary() {
   }, 250);
 }
 function openProfile(name) {
-  if (IN_APP) AndroidBridge.openProfile(name);
-  else window.open('https://www.instagram.com/' + encodeURIComponent(name) + '/', '_blank', 'noopener');
+  if (IN_APP) AndroidBridge.openPage(pageOf(name), false);
+  else window.open(pageOf(name), '_blank', 'noopener');
 }
 async function removeProfile(name) {
-  if (!confirm(`@${name}의 저장 기록을 지울까요?\n받은 파일은 그대로 남고, '이미 저장함' 표시와 미리보기만 사라져요.`)) return;
+  if (!confirm(`@${shortName(name)}의 저장 기록을 지울까요?\n받은 파일은 그대로 남고, '이미 저장함' 표시와 미리보기만 사라져요.`)) return;
   try {
     if (IN_APP) AndroidBridge.removeProfile(name);
     else { await api('/api/profiles?name=' + encodeURIComponent(name), { method: 'DELETE' }); loadLibrary(); }
   } catch (err) { toast(err.message); }
+}
+
+/* ---------- 새로 올라온 것(앱 전용) ---------- */
+// 자동 저장이 마지막으로 확인했을 때의 목록이라, 이 화면을 봐도 인스타그램이나 유튜브에 요청이 늘지 않습니다.
+const FEED_STEP = 9;
+let feedItems = [], feedName = '', feedShown = FEED_STEP;
+const feedImages = new Map();   // 미리보기 주소 → 그림
+const feedSaving = new Set();   // 저장 중인 글의 코드
+
+async function loadFeed() {
+  try { feedItems = (await getJson('/api/feed')).items; renderFeed(); } catch { /* 다음에 다시 */ }
+}
+
+function renderFeed() {
+  $('feed').hidden = !feedItems.length || !!viewProfile;
+  if ($('feed').hidden) return;
+  const names = watchState.accounts.map((a) => a.name).filter((n) => feedItems.some((i) => i.name === n));
+  if (!names.includes(feedName)) feedName = '';
+  const left = $('feedChips').scrollLeft;
+  $('feedChips').hidden = names.length < 2;
+  $('feedChips').replaceChildren(...['', ...names].map((n) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pick';
+    b.textContent = n ? nameOf(watched(n)) : '전체';
+    b.setAttribute('aria-pressed', String(n === feedName));
+    b.addEventListener('click', () => { feedName = n; feedShown = FEED_STEP; renderFeed(); });
+    return b;
+  }));
+  $('feedChips').scrollLeft = left;
+  const items = feedItems.filter((i) => !feedName || i.name === feedName);
+  $('feedGrid').replaceChildren(...items.slice(0, feedShown).map(feedTile));
+  $('feedMore').hidden = items.length <= feedShown;
+}
+
+function feedTile(item) {
+  const kind = { shorts: '쇼츠', videos: '영상', lives: '라이브', reel: '릴스', video: '영상', photo: '사진' }[item.kind] || '';
+  const account = watched(item.name);
+  const who = account ? nameOf(account) : '@' + shortName(item.name);
+  const box = document.createElement('div');
+  box.className = 'fitem';
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'tile';
+  open.setAttribute('aria-label', [who, kind, item.title, item.time ? relativeTime(item.time) : ''].filter(Boolean).join(', '));
+  const th = document.createElement('div');
+  th.className = 'th';
+  th.textContent = (shortName(item.name)[0] || '?').toUpperCase();
+  if (item.thumb) {
+    if (!feedImages.has(item.thumb)) { // 다시 그릴 때 사진을 또 받지 않게
+      const img = document.createElement('img');
+      img.alt = ''; img.loading = 'lazy'; img.src = item.thumb;
+      img.addEventListener('error', () => img.remove());
+      feedImages.set(item.thumb, img);
+    }
+    th.append(feedImages.get(item.thumb));
+  }
+  const badge = document.createElement('span');
+  badge.className = 'badge';
+  badge.textContent = kind;
+  th.append(badge);
+  const title = document.createElement('b');
+  title.textContent = feedName ? item.title || who : who;
+  const when = document.createElement('small');
+  when.textContent = item.time ? relativeTime(item.time) : '';
+  open.append(th, title, when);
+  open.addEventListener('click', () => AndroidBridge.openPage(item.url, true));
+  const get = document.createElement('button');
+  const saving = feedSaving.has(item.code);
+  get.type = 'button';
+  get.className = 'get' + (item.saved ? ' done' : '');
+  get.disabled = item.saved || saving;
+  get.innerHTML = '<span>' + (saving ? ICON_SPIN : item.saved ? ICON_CHECK : ICON_DL) + '</span>';
+  get.setAttribute('aria-label', saving ? '저장 중' : item.saved ? '저장함' : '저장');
+  get.addEventListener('click', () => saveFromFeed(item));
+  box.append(open, get);
+  return box;
+}
+const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg>';
+
+async function saveFromFeed(item) {
+  feedSaving.add(item.code);
+  renderFeed();
+  toast('저장 중이에요. 앱을 나가도 계속돼요', 'info', 2500);
+  try { toast(await nativeSave(0, item.url), 'info', 2500); }
+  catch (e) { toast(e.message); showError(e.message, e.detail, item.url); }
+  feedSaving.delete(item.code);
+  loadFeed();
+}
+
+/* ---------- 자동 저장(앱 전용) ---------- */
+// 상태는 앱(watch.py)이 갖고 있고, 화면은 받은 상태를 그대로 그립니다.
+let watchState = { accounts: [], max: 5, max_channels: 10, wifi: true, hours: 6, login: true, running: false, checked: 0, paused: null };
+const watchRows = new Map();   // 계정 이름 → 목록의 줄
+const verifying = new Set();   // 방금 추가해서 있는 계정인지 확인하는 중
+let starting = false;          // '지금 확인'을 누르고 실제로 시작되기까지의 짧은 사이
+
+let watchAsked = 0;            // 늦게 도착한 옛 상태가 새 상태를 덮어쓰지 않게 하는 번호
+
+async function loadWatch() {
+  const asked = ++watchAsked;
+  try {
+    const s = await getJson('/api/watch');
+    if (asked === watchAsked) renderWatch(s);
+  } catch { /* 다음에 다시 */ }
+}
+
+// 설정을 바꾸고 새 상태로 다시 그립니다. 실패하면 {ok: false, error, field}
+function watchCall(kind, args = {}) {
+  try {
+    const r = JSON.parse(AndroidBridge.watch(kind, JSON.stringify(args)));
+    watchAsked++;
+    renderWatch(r.state);
+    return r;
+  } catch { return { ok: false, error: '설정을 저장하지 못했어요. 앱을 다시 열어 주세요.' }; }
+}
+const watched = (name) => !!name && watchState.accounts.find((a) => a.name === name || a.uploader === name);
+const nameOf = (a) => a.title || '@' + shortName(a.name);
+
+function renderWatch(s) {
+  watchState = s;
+  $('watch').hidden = !!viewProfile;
+  $('watchEmpty').hidden = s.accounts.length > 0;
+  $('watchMain').hidden = !s.accounts.length;
+  // 줄을 새로 만들지 않고 고칩니다(스위치가 움직이는 도중이나 포커스가 끊기지 않게).
+  for (const [name, row] of watchRows) if (!watched(name)) { row.el.remove(); watchRows.delete(name); }
+  const list = $('watchList');
+  s.accounts.forEach((a, i) => {
+    if (!watchRows.has(a.name)) { watchRows.set(a.name, watchRow(a.name)); list.insertBefore(watchRows.get(a.name).el, list.children[i]); }
+    watchRows.get(a.name).update(a, isYoutube(a.name) || (!!s.login && !s.paused));
+  });
+  const channels = s.accounts.filter((a) => isYoutube(a.name)).length;
+  const full = s.accounts.length - channels >= s.max && channels >= s.max_channels;
+  $('watchAdd').hidden = full;
+  $('watchFoot').textContent = '추가한 뒤에 올라온 게시물만 받아요.' + (full ? ` 인스타그램 계정은 ${s.max}개, 유튜브 채널은 ${s.max_channels}개까지 넣을 수 있어요.` : '');
+  $('watchWifi').checked = s.wifi;
+  $('watchHours').value = s.hours;
+  const checking = starting || s.running;
+  $('watchNow').disabled = checking || (!(s.login && !s.paused) && !s.accounts.some((a) => a.on && isYoutube(a.name)));
+  $('watchLast').innerHTML = checking ? ICON_SPIN : '';
+  $('watchLast').append(checking ? '확인하는 중…' : s.checked ? `${relativeTime(s.checked)} 확인` : '');
+  renderNotice(s);
+  if (viewProfile) renderWatchButton();
+}
+
+function watchRow(name) {
+  const el = document.createElement('div');
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'cell';
+  const title = document.createElement('b');
+  const sub = document.createElement('small');
+  open.append(title, sub);
+  open.addEventListener('click', () => openSheet(name));
+  const hit = document.createElement('label');
+  hit.className = 'hit';
+  const sw = document.createElement('input');
+  sw.type = 'checkbox';
+  sw.className = 'switch';
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('aria-label', `${shortName(name)} 자동 저장`);
+  sw.addEventListener('change', () => {
+    const r = watchCall('toggle', { name, on: sw.checked });
+    if (!r.ok) { sw.checked = !sw.checked; toast(r.error); }
+  });
+  hit.append(sw);
+  el.append(open, hit);
+  // working: 로그인되어 있고 멈추지 않아서 실제로 확인이 돌아가는 상태인가
+  const update = (a, working) => {
+    const checking = verifying.has(name), bad = a.on && !!a.error && !checking;
+    el.className = 'wrow' + (a.on ? '' : ' off') + (bad ? ' bad' : '');
+    sw.checked = a.on;
+    title.textContent = nameOf(a);
+    const last = a.saved_at ? `${relativeTime(a.saved_at)} 저장` : working ? `새 ${a.photos ? '게시물' : !isYoutube(name) ? '영상' : kindsText(a.kinds)} 기다리는 중` : '';
+    sub.textContent = checking ? '계정을 확인하는 중…' : !a.on ? '꺼 둠' : bad ? a.error : [isYoutube(name) && '유튜브', `${a.album} 앨범`, last].filter(Boolean).join(' · ');
+  };
+  return { el, update };
+}
+
+const kindsText = (kinds) => ['shorts', 'videos', 'lives'].filter((k) => kinds.includes(k)).map((k) => ({ shorts: '쇼츠', videos: '영상', lives: '라이브' })[k]).join('·');
+
+// 할 일이 있을 때만, 가장 급한 것 하나를 버튼과 함께 보여 줍니다.
+function renderNotice(s) {
+  const login = () => AndroidBridge.login();
+  const instagram = s.accounts.some((a) => a.on && !isYoutube(a.name));
+  let n = null;
+  if (!s.accounts.length) n = null;
+  else if (instagram && !s.login) n = ['인스타그램 로그인이 필요해요', '새 게시물은 로그인해야 확인할 수 있어요. 계정이 제한될 수 있으니 부계정을 쓰세요.', '로그인', login];
+  else if (instagram && s.paused) n = ['인스타그램 자동 저장을 멈췄어요', `${s.paused.reason} ${s.paused.advice}`, s.paused.button,
+    s.paused.why === 'login' ? login : () => { if (watchCall('resume').ok) checkNow(true); }];
+  else if (s.accounts.some((a) => a.on) && store.get('batteryNote') !== 'off' && !AndroidBridge.batteryFree()) {
+    n = ['확인이 늦어질 수 있어요', '안드로이드가 배터리를 아끼려고 확인을 하루 넘게 미룰 때가 있어요. 배터리 제한을 풀면 제때 확인해요.', '제한 풀기',
+      () => AndroidBridge.askBattery(), true];
+  }
+  $('watchNotice').hidden = !n;
+  if (!n) return;
+  if ($('noticeTitle').textContent !== n[0]) $('noticeTitle').textContent = n[0];
+  if ($('noticeText').textContent !== n[1]) $('noticeText').textContent = n[1];
+  $('noticeGo').textContent = n[2];
+  $('noticeGo').onclick = n[3];
+  $('noticeClose').hidden = !n[4];
+}
+
+function checkNow(quiet) {
+  const reason = AndroidBridge.watchNow();
+  if (reason) { if (!quiet) toast(reason, 'info', 4000); return; }
+  starting = true;
+  renderWatch(watchState);
+  setTimeout(() => { if (starting) { starting = false; loadWatch(); } }, 20000);
+}
+
+function renderWatchButton() {
+  $('pvWatch').hidden = false;
+  $('pvWatch').textContent = watched(viewProfile) ? '자동 저장 설정' : '새 영상 자동 저장';
+}
+
+/* 추가·편집 창 */
+const sheet = $('sheet');
+const CALM = matchMedia('(prefers-reduced-motion: reduce)');
+let editing = null;       // 편집 중인 계정 이름. 새로 추가할 때는 null
+let sheetBefore = '';     // 열었을 때의 입력값(바꾼 것이 있는지 비교)
+let sheetClosing = false;
+
+// 글 속의 프로필 링크 → 계정 이름. 게시물 링크 같은 것이면 빈 문자열
+function profileIn(text) {
+  const c = /youtube\.com\/(@[^\s/?#]+|(?:channel|c|user)\/[^\s/?#]+)/i.exec(text || '');
+  if (c) { try { return 'yt:' + decodeURIComponent(c[1]).normalize('NFC').replace(/^@(.*)$/, (_, h) => h.toLowerCase()); } catch { return ''; } }
+  const m = /instagram\.com\/([a-z0-9_.]{1,30})\/?(?=[?\s]|$)/i.exec(text || '');
+  return m && !/^(p|reels?|tv|explore|stories|accounts|direct)$/i.test(m[1]) ? m[1].toLowerCase() : '';
+}
+// 미리보기용. 계정 이름으로 볼 수 없는 글이면 빈 문자열(진짜 검사는 watch.py가 함)
+const site = () => document.querySelector('[name=wSite]:checked').value;
+function setSite(value) { document.querySelector(`[name=wSite][value=${value}]`).checked = true; }
+function typedName() {
+  if (site() === 'youtube') {
+    const typed = profileIn($('wName').value) || 'yt:' + $('wName').value.trim().replace(/^@/, '').toLowerCase();
+    return /^yt:(?:(?:channel|c|user)\/)?[\p{L}\p{N}\p{M}_.·-]{3,30}$/u.test(typed) ? typed : '';
+  }
+  const name = profileIn($('wName').value) || $('wName').value.trim().replace(/^@/, '').toLowerCase();
+  return /^[a-z0-9_.]{1,30}$/.test(name) ? name : '';
+}
+const KIND_SWITCHES = [['wShorts', 'shorts'], ['wVideos', 'videos'], ['wLives', 'lives']];
+const sheetValues = () => JSON.stringify([$('wName').value, $('wAlbum').value, $('wFolder').value, $('wPhotos').checked, $('wReels').checked,
+  site(), ...KIND_SWITCHES.map(([id]) => $(id).checked), $('wHeight').value, $('wMinutes').value]);
+
+function openSheet(name = '') {
+  if (sheetClosing) { setTimeout(openSheet, 100, name); return; } // 닫히는 중에 프로필 공유가 들어온 경우
+  const a = watched(name);
+  editing = a ? a.name : null;
+  const youtube = isYoutube(a ? a.name : name);
+  setSite(youtube ? 'youtube' : 'instagram');
+  $('wSite').hidden = !!a;
+  $('sheetTitle').textContent = a ? nameOf(a) : '계정 추가';
+  $('sheetDone').textContent = a ? '저장' : '추가';
+  $('wNameField').hidden = !!a;
+  $('wName').value = a ? '' : youtube ? pageOf(name) : name;
+  $('wAlbum').value = a ? a.album : '';
+  $('wFolder').value = a ? a.folder : 'auto';
+  $('wPhotos').checked = !!a && a.photos;
+  $('wReels').checked = !!a && a.reels;
+  for (const [id, kind] of KIND_SWITCHES) $(id).checked = a && youtube ? a.kinds.includes(kind) : kind !== 'lives';
+  $('wHeight').value = a && youtube ? a.height : 1080;
+  $('wMinutes').value = a && youtube ? a.minutes : 60;
+  $('wStopGroup').hidden = !a;
+  $('wSavedGroup').hidden = !a || !savedProfiles.includes(savedAs(a));
+  // 입력하는 대신 고를 수 있게: 방금 복사한 프로필 링크와 최근에 저장한 계정
+  const picks = a ? [] : [...new Set([profileIn(AndroidBridge.clipboardText()), ...savedProfiles])].filter((n) => n && !watched(n)).slice(0, 6);
+  $('wPicks').hidden = !picks.length;
+  $('wPicks').replaceChildren(...picks.map((n) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pick';
+    b.textContent = '@' + shortName(n) + (isYoutube(n) ? ' · 유튜브' : '');
+    b.dataset.name = n;
+    b.addEventListener('click', () => { setSite(isYoutube(n) ? 'youtube' : 'instagram'); $('wName').value = isYoutube(n) ? pageOf(n) : n; fieldError(); syncSheet(); });
+    return b;
+  }));
+  fieldError();
+  syncSheet();
+  sheetBefore = sheetValues();
+  if (!sheet.open) {
+    sheet.showModal();
+    slideSheet(sheet.offsetHeight, 0);
+  }
+  sheet.querySelector('.sheet-body').scrollTop = 0;
+  if (!a && !name && !picks.length) $('wName').focus(); // 고를 것이 있으면 키보드로 가리지 않습니다
+}
+
+const savedAs = (a) => a.uploader || a.name;   // 저장 기록에 적히는 이름
+
+function syncSheet() {
+  const youtube = isYoutube(editing || '') || (!editing && site() === 'youtube');
+  for (const el of sheet.querySelectorAll('.ig')) el.hidden = youtube;
+  for (const el of sheet.querySelectorAll('.yt')) el.hidden = !youtube;
+  $('wNameLabel').textContent = youtube ? '유튜브 채널' : '인스타그램 계정';
+  $('wName').placeholder = youtube ? '@이름 또는 채널 링크' : '계정 이름 또는 프로필 링크';
+  const name = editing || typedName();
+  const album = $('wAlbum').value.trim() || shortName(name) || '계정 이름';
+  const photos = !youtube && $('wPhotos').checked;
+  const folder = $('wFolder').value;
+  $('wAlbum').placeholder = shortName(name) || '비워 두면 계정 이름으로 만들어요';
+  $('wNameClear').hidden = !$('wName').value;
+  $('sheetDone').disabled = !editing && !$('wName').value.trim();
+  $('wFolder').options[0].textContent = photos ? 'Movies · Pictures' : 'Movies';
+  for (const b of $('wPicks').children) b.setAttribute('aria-pressed', String(b.dataset.name === name));
+  $('wPath').textContent = (folder === 'auto' && photos
+    ? `영상은 Movies/${album}, 사진은 Pictures/${album}에 저장해요. 한곳에 모으려면 DCIM을 고르세요.`
+    : `${{ auto: 'Movies', dcim: 'DCIM', download: 'Download' }[folder]}/${album}에 저장해요.`)
+    + (editing ? ' 이미 받은 파일은 옮기지 않아요.' : '');
+}
+
+function fieldError(field, message) {
+  for (const [key, id] of [['name', 'wName'], ['album', 'wAlbum'], ['kinds', 'wKinds']]) {
+    const bad = key === field;
+    $(id + 'Field').classList.toggle('bad', bad);
+    if ($(id)) $(id).setAttribute('aria-invalid', String(bad));
+    $(id + 'Err').textContent = bad ? message : '';
+    if (bad) $($(id) ? id : 'wShorts').focus();
+  }
+}
+
+function slideSheet(from, to) {
+  const timing = { duration: CALM.matches ? 0 : 300, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' };
+  sheet.animate({ opacity: from > to ? [0, 1] : [1, 0] }, { ...timing, pseudoElement: '::backdrop' });
+  return sheet.animate({ transform: [`translateY(${from}px)`, `translateY(${to}px)`] }, timing).finished;
+}
+async function closeSheet(from = 0) {
+  if (sheetClosing) return;
+  sheetClosing = true;
+  await slideSheet(from, sheet.offsetHeight);
+  sheet.close();
+  sheet.getAnimations({ subtree: true }).forEach((a) => a.cancel());
+  sheetClosing = false;
+}
+// '취소' 말고 다른 방법(바깥 누르기, 뒤로 가기, 쓸어내리기)으로 닫을 때는 실수일 수 있어, 바꾼 것이 있으면 물어봅니다.
+function dismissSheet(from = 0) {
+  if (sheetValues() !== sheetBefore && !confirm('바꾼 내용을 저장하지 않고 닫을까요?')) return false;
+  closeSheet(from);
+  return true;
+}
+
+if (IN_APP) {
+  $('watchFirst').addEventListener('click', () => openSheet());
+  $('watchAdd').addEventListener('click', () => openSheet());
+  $('pvWatch').addEventListener('click', () => openSheet(viewProfile));
+  $('watchNow').addEventListener('click', () => checkNow());
+  $('watchWifi').addEventListener('change', (e) => watchCall('wifi', { on: e.target.checked }));
+  $('watchHours').addEventListener('change', (e) => {
+    const hours = Number(e.target.value);
+    const r = watchCall('hours', { hours });
+    if (!r.ok) { e.target.value = watchState.hours; toast(r.error); }
+    else if (hours < 6) toast('자주 확인할수록 로그인한 계정이 제한될 위험이 커져요.', 'info');
+  });
+  $('noticeClose').addEventListener('click', () => { store.set('batteryNote', 'off'); renderNotice(watchState); });
+
+  $('sheetForm').addEventListener('input', (e) => {
+    if (e.target.id === 'wName' && !editing) { // 붙여넣은 링크에 맞춰 바꿔 줍니다
+      if (/youtube\.com\//i.test(e.target.value)) setSite('youtube');
+      else if (/instagram\.com\//i.test(e.target.value)) setSite('instagram');
+    }
+    fieldError(); syncSheet(); });
+  $('wNameClear').addEventListener('click', () => { $('wName').value = ''; fieldError(); syncSheet(); $('wName').focus(); });
+  $('sheetCancel').addEventListener('click', () => closeSheet());
+  $('sheetForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const adding = !editing;
+    const r = watchCall(adding ? 'add' : 'update', { name: editing || $('wName').value, album: $('wAlbum').value,
+      folder: $('wFolder').value, photos: $('wPhotos').checked, reels: $('wReels').checked, site: site(),
+      kinds: KIND_SWITCHES.filter(([id]) => $(id).checked).map(([, kind]) => kind), height: Number($('wHeight').value), minutes: Number($('wMinutes').value) });
+    if (!r.ok && r.field) return fieldError(r.field, r.error);
+    closeSheet();
+    if (!r.ok) return toast(r.error);
+    if (!adding) return;
+    if (viewProfile) closeProfile();
+    if (isYoutube(r.name) || (r.state.login && !r.state.paused)) {
+      verifying.add(r.name);
+      AndroidBridge.watchVerify(r.name);
+      renderWatch(r.state);
+    }
+    $('watch').scrollIntoView({ behavior: CALM.matches ? 'auto' : 'smooth', block: 'nearest' });
+  });
+  $('wSaved').addEventListener('click', () => { const name = savedAs(watched(editing)); if (dismissSheet()) showProfile(name); });
+  $('wStop').addEventListener('click', () => {
+    const name = editing;
+    const r = watchCall('remove', { name });
+    closeSheet();
+    if (!r.ok) return toast(r.error);
+    // 되돌릴 수 있으므로 확인창으로 막지 않습니다.
+    toast(`${shortName(name)} 자동 저장을 그만했어요. 받은 파일은 그대로예요.`, 'info', 8000, { label: '되돌리기', run: () => watchCall('undo_remove') });
+  });
+
+  sheet.addEventListener('cancel', (e) => { e.preventDefault(); dismissSheet(); });
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) dismissSheet(); });
+  // 창 윗부분을 잡고 쓸어내려 닫기
+  let dragFrom = null;
+  const dragged = (e) => Math.max(0, e.clientY - dragFrom);
+  $('sheetHead').addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button') || sheetClosing) return;
+    dragFrom = e.clientY;
+    $('sheetHead').setPointerCapture(e.pointerId);
+    sheet.getAnimations().forEach((a) => a.cancel());
+  });
+  $('sheetHead').addEventListener('pointermove', (e) => { if (dragFrom !== null) sheet.style.transform = `translateY(${dragged(e)}px)`; });
+  for (const type of ['pointerup', 'pointercancel']) {
+    $('sheetHead').addEventListener(type, (e) => {
+      if (dragFrom === null) return;
+      const y = dragged(e);
+      dragFrom = null;
+      sheet.style.transform = '';
+      if (y < 90 || type === 'pointercancel' || !dismissSheet(y)) sheet.animate({ transform: [`translateY(${y}px)`, 'none'] }, { duration: CALM.matches ? 0 : 200, easing: 'ease-out' });
+    });
+  }
+
+  // 뒤로 가기: 창이 열려 있으면 창만 닫고 true를 돌려줍니다(앱은 닫히지 않음).
+  window.__back = () => { if (!sheet.open) return false; dismissSheet(); return true; };
+  // 앱이 확인을 시작하거나, 하나 받을 때마다, 끝났을 때 부릅니다.
+  let watchTimer;
+  window.__watchChanged = (name) => {
+    if (name) verifying.delete(name);
+    clearTimeout(watchTimer);
+    watchTimer = setTimeout(() => { starting = false; loadWatch(); loadLibrary(); loadFeed(); }, 100);
+  };
+  window.addEventListener('focus', loadWatch);
+  window.addEventListener('focus', loadFeed);
+  $('feedMore').addEventListener('click', () => { feedShown += FEED_STEP; renderFeed(); });
+  $('url').placeholder = '인스타·유튜브 링크';
+  $('url').setAttribute('aria-label', '인스타그램 또는 유튜브 링크');
+  loadWatch();
+  loadFeed();
 }
 
 /* ---------- 시작 ---------- */
@@ -917,6 +1577,7 @@ if (IN_APP) {
   // 앱이 인스타그램 링크를 찾았을 때(클립보드: 앱을 열 때 / 공유: 인스타그램의 공유 시트에서)
   // text에는 링크가 하나 이상(줄바꿈으로 구분) 들어 있습니다.
   window.__nativeLink = (text, source) => {
+    if (source === 'profile') { openSheet(profileIn(text)); return; } // 프로필을 공유함 → 자동 저장할 계정으로
     const links = findLinks(text);
     if (!links.length) return;
     if (source === 'clipboard') {
@@ -945,7 +1606,7 @@ if (IN_APP) {
       loadLibrary();
     }
   };
-  window.__profilesChanged = () => loadLibrary();
+  window.__profilesChanged = () => { loadLibrary(); loadFeed(); };
 
   // 저장은 앱이 하고(갤러리), 끝나면 결과를 알려 줍니다.
   const pendingSaves = new Map();
@@ -965,14 +1626,15 @@ if (IN_APP) {
     runDiagnosis(current && current.url);
     $('errorBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
-  window.nativeSave = (index) => new Promise((resolve, reject) => {
+  window.nativeSave = (index, url = current.url) => new Promise((resolve, reject) => {
     const id = ++saveSeq;
     pendingSaves.set(id, { resolve, reject });
-    AndroidBridge.save(id, current.url, index || 0);
+    AndroidBridge.save(id, url, index || 0);
   });
 
   window.__cookieChanged = () => {
     api('/api/cookies').then((r) => r.json()).then(setCookieState).catch(() => {});
+    loadWatch();
   };
   $('appLogin').addEventListener('click', () => AndroidBridge.login());
   $('appLogout').addEventListener('click', () => {
