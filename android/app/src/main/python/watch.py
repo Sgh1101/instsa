@@ -4,7 +4,9 @@
 
 새 글 목록은 인스타그램의 비공개 API로만 볼 수 있어서, 로그인한 계정이 제한될 위험이 있습니다. 그래서
 - 한 번 확인할 때 프로필 페이지를 한 번 열고, 계정마다 보통 요청 한 번(목록 첫 쪽, 릴스 탭도 보면 두 번)만 보내고,
-- 요청 제한·로그인·본인 확인 요구가 나오면 전체를 멈춥니다. 사용자가 다시 시작하기 전에는 아무 요청도 보내지 않습니다.
+- 요청 제한·로그인·본인 확인 요구가 나오면 인스타그램 전체를 멈춥니다. 사용자가 다시 시작하기 전에는 아무 요청도 보내지 않습니다.
+
+유튜브 채널(이름이 yt:로 시작)은 로그인 없이 확인하고, 인스타그램이 멈춰 있어도 계속합니다.
 """
 from __future__ import annotations
 
@@ -17,17 +19,20 @@ import threading
 import time
 import unicodedata
 from contextlib import contextmanager
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 import requests
 
 import igdl
+import youtube
 from igdl import IgError
 
 BASE = "https://www.instagram.com"
 APP_ID = "936619743392459"  # 인스타그램 웹이 쓰는 앱 번호(yt-dlp와 같은 값)
 
-MAX_ACCOUNTS = 5
+MAX_ACCOUNTS = 5  # 인스타그램 계정 수
+MAX_CHANNELS = 10  # 유튜브 채널 수
+KEEP_LATEST = 24  # 계정마다 화면에 보여 줄 최근 글 수
 PAGE_SIZE = 12
 PAGE_KEEP = 30 * 60  # 페이지에서 얻은 값을 다시 쓰는 시간(초)
 MAX_PAGES = 3  # 한 번에 넘겨 볼 목록 쪽수. 보통은 첫 쪽에서 끝납니다.
@@ -39,6 +44,8 @@ MANUAL_GAP = 10 * 60  # '지금 확인'을 다시 누를 수 있기까지의 시
 
 HOURS = (3, 6, 12, 24)  # 고를 수 있는 확인 간격(시간)
 DEFAULT_HOURS = 6
+
+MINUTES = (0, 3, 10, 30, 60, 180)  # 유튜브 영상 길이 제한(분). 0이면 제한 없음
 
 FOLDERS = ("auto", "dcim", "download")  # Movies·Pictures / DCIM / Download
 
@@ -71,6 +78,11 @@ _ACCOUNT = {
     "detail": "",  # 마지막 오류의 원문. 앱을 닫아도 남아서 문제 진단에 나옵니다
     "queue": [],  # 아직 받지 못한 새 글: {"code", "video", "tries"}
     "seen": [],  # 이미 살펴본 글의 코드(받았든 안 받았든)
+    "latest": [],  # 마지막으로 확인했을 때의 최근 글(화면에 보여 주는 용도)
+    # 아래는 유튜브 채널에만 씁니다
+    "kinds": ["shorts", "videos"], "height": youtube.HEIGHTS[0], "minutes": 60, "title": "", "uploader": "",
+    "based": [],  # 지금까지 올라온 것을 '이미 본 글'로 적어 둔 종류. 그 뒤에 올라온 것만 받습니다
+    "waiting": [],  # 라이브 중이거나 공개 전이라 끝나기를 기다리는 영상
 }
 
 _LOCK = threading.Lock()
@@ -132,6 +144,18 @@ def _find(state: dict, name: str) -> dict | None:
     return next((a for a in state["accounts"] if a["name"] == name), None)
 
 
+def is_channel(name: str) -> bool:
+    return name.startswith(youtube.PREFIX)
+
+
+def profile_url(name: str) -> str:
+    return youtube.channel_url(name) if is_channel(name) else f"{BASE}/{name}/"
+
+
+def label(name: str) -> str:
+    return "@" + name.removeprefix(youtube.PREFIX).split("/")[-1] + (" (유튜브)" if is_channel(name) else "")
+
+
 def _logged_in() -> bool:
     return bool(igdl.cookies_status()["configured"])
 
@@ -139,11 +163,12 @@ def _logged_in() -> bool:
 def status() -> dict:
     """화면에 보여 줄 상태."""
     state = _load()
-    shown = ("name", "album", "folder", "photos", "reels", "on", "error", "saved_at")
+    shown = ("name", "album", "folder", "photos", "reels", "on", "error", "saved_at", "kinds", "height", "minutes", "title", "uploader")
     pause = PAUSES.get(state["paused"])
     return {
         "accounts": [{k: a[k] for k in shown} for a in state["accounts"]],
         "max": MAX_ACCOUNTS,
+        "max_channels": MAX_CHANNELS,
         "wifi": state["wifi"],
         "hours": state["hours"],
         "login": _logged_in(),
@@ -151,6 +176,19 @@ def status() -> dict:
         "checked": max((a["checked"] for a in state["accounts"]), default=0),
         "paused": {"why": state["paused"], "reason": pause[0], "advice": pause[1], "button": pause[2]} if pause else None,
     }
+
+
+def feed() -> list[dict]:
+    """등록한 계정들의 최근 글(최신순). 마지막 확인 때 받아 둔 목록이라 여기서는 아무 데도 요청하지 않습니다."""
+    done = igdl._load_library()["saved"]
+    items: dict[str, dict] = {}
+    for account in _load()["accounts"]:
+        for post in account["latest"]:
+            file = done.get(post["code"], {})
+            items.setdefault(post["code"], post | {
+                "name": account["name"], "url": igdl.page_url(post["code"]), "saved": bool(file),
+                "thumb": "/api/thumb?" + urlencode({"u": post["thumb"]}) if post["thumb"] else ""})
+    return sorted(items.values(), key=lambda p: p["time"], reverse=True)
 
 
 # ---- 설정 바꾸기 ---------------------------------------------------------------
@@ -177,6 +215,15 @@ def parse_name(text: str) -> str:
     return name
 
 
+def parse_channel(text: str) -> str:
+    """유튜브 채널 링크나 @핸들 → 'yt:…' 이름."""
+    name = youtube.parse_channel(text)
+    if not name:
+        raise FieldError("name", "영상이 아니라 채널 링크를 넣어 주세요. 예: youtube.com/@이름" if "/" in (text or "")
+                         else "채널 주소에 있는 @이름을 그대로 적어 주세요.")
+    return name
+
+
 def clean_album(text: str, default: str) -> str:
     """앨범(=폴더) 이름. 비워 두면 계정 이름을 씁니다."""
     album = unicodedata.normalize("NFC", " ".join((text or "").split())).rstrip(".")
@@ -192,22 +239,35 @@ def clean_album(text: str, default: str) -> str:
 
 def _options(args: dict, name: str) -> dict:
     folder = args.get("folder")
-    return {
-        "album": clean_album(args.get("album"), name),
+    where = {
+        "album": clean_album(args.get("album"), name.removeprefix(youtube.PREFIX).split("/")[-1]),
         "folder": folder if folder in FOLDERS else FOLDERS[0],
+    }
+    if is_channel(name):
+        kinds = [k for k in youtube.KINDS if k in (args.get("kinds") or [])]
+        if not kinds:
+            raise FieldError("kinds", "받을 영상 종류를 하나 이상 켜 주세요.")
+        height, minutes = args.get("height"), args.get("minutes")
+        return where | {"kinds": kinds, "height": height if height in youtube.HEIGHTS else youtube.HEIGHTS[0],
+                        "minutes": minutes if minutes in MINUTES else _ACCOUNT["minutes"]}
+    return where | {
         "photos": bool(args.get("photos")),
         "reels": bool(args.get("reels")),
     }
 
 
 def _add(args: dict) -> dict:
-    name = parse_name(args.get("name"))
+    text = args.get("name")
+    name = parse_channel(text) if args.get("site") == "youtube" or youtube.is_link(text) else parse_name(text)
     options = _options(args, name)
     with _edit() as state:
         if _find(state, name):
             raise FieldError("name", "이미 자동 저장하고 있는 계정이에요.")
-        if len(state["accounts"]) >= MAX_ACCOUNTS:
-            raise FieldError("name", f"계정은 {MAX_ACCOUNTS}개까지 넣을 수 있어요. 하나를 빼고 추가해 주세요.")
+        same = sum(is_channel(a["name"]) == is_channel(name) for a in state["accounts"])
+        if is_channel(name) and same >= MAX_CHANNELS:
+            raise FieldError("name", f"채널은 {MAX_CHANNELS}개까지 넣을 수 있어요. 하나를 빼고 추가해 주세요.")
+        if not is_channel(name) and same >= MAX_ACCOUNTS:
+            raise FieldError("name", f"인스타그램 계정은 {MAX_ACCOUNTS}개까지 넣을 수 있어요. 하나를 빼고 추가해 주세요.")
         state["accounts"].append(copy.deepcopy(_ACCOUNT) | {"name": name, "start": int(time.time()), **options})
     return {"name": name}
 
@@ -223,9 +283,12 @@ def _update(args: dict) -> None:
     with _edit() as state:
         account = _existing(state, args)
         options = _options(args, account["name"])
-        if options["reels"] and not account["reels"]:
+        if options.get("reels") and not account["reels"]:
             account["reels_start"] = int(time.time())
         account.update(options)
+        if is_channel(account["name"]):  # 껐다가 나중에 다시 켠 종류는 그때부터 올라온 것만 받습니다
+            account["based"] = [k for k in account["based"] if k in account["kinds"]]
+            return
         if not account["photos"]:  # 사진을 끄면, 기다리던 사진 글도 받지 않습니다
             account["queue"] = [q for q in account["queue"] if q["video"]]
 
@@ -237,7 +300,7 @@ def _toggle(args: dict) -> None:
         on = bool(args.get("on"))
         if on and not account["on"] and now - account["off_at"] > OFF_GRACE:
             # 오래 꺼 두었으면 그동안 쌓인 글을 한꺼번에 받지 않습니다. 실수로 껐다 켠 정도면 이어서 받습니다.
-            account.update(start=now, queue=[])
+            account.update(start=now, queue=[], based=[], waiting=[])
         if account["on"] and not on:
             account["off_at"] = now
         account["on"] = on
@@ -254,7 +317,7 @@ def _remove(args: dict) -> None:
 def _undo_remove(args: dict) -> None:
     global _removed
     with _edit() as state:
-        if _removed and not _find(state, _removed[1]["name"]) and len(state["accounts"]) < MAX_ACCOUNTS:
+        if _removed and not _find(state, _removed[1]["name"]) and len(state["accounts"]) < MAX_ACCOUNTS + MAX_CHANNELS:
             state["accounts"].insert(*_removed)
         _removed = None
 
@@ -307,11 +370,12 @@ def wait_reason() -> dict:
     """'지금 확인'을 지금 할 수 없는 이유. 할 수 있으면 빈 문자열."""
     state = _load()
     left = max((a["checked"] for a in state["accounts"]), default=0) + MANUAL_GAP - time.time()
+    channels = any(a["on"] and is_channel(a["name"]) for a in state["accounts"])
     if _running:
         reason = "이미 확인하고 있어요."
-    elif not _logged_in():
+    elif not channels and not _logged_in():
         reason = "먼저 인스타그램에 로그인해 주세요."
-    elif state["paused"]:
+    elif not channels and state["paused"]:
         reason = "멈춘 자동 저장을 먼저 다시 시작해 주세요."
     elif not any(a["on"] for a in state["accounts"]):
         reason = "켜 둔 계정이 없어요."
@@ -323,15 +387,15 @@ def wait_reason() -> dict:
 
 
 def begin() -> list[str]:
-    """이번에 확인할 계정들. 멈춰 있거나 로그인이 없으면 비어 있습니다."""
+    """이번에 확인할 계정들. 인스타그램이 멈춰 있거나 로그인이 없으면 유튜브 채널만 남습니다."""
     global _running, _paused_before
     state = _load()
     _running = True
     _paused_before = bool(state["paused"])
-    if _paused_before or not _logged_in():
-        return []
+    instagram = not _paused_before and _logged_in()
     # 지난번에 시간이 모자라 못 본 계정이 있으면 먼저 봅니다.
-    return [a["name"] for a in sorted(state["accounts"], key=lambda a: a["checked"]) if a["on"]]
+    return [a["name"] for a in sorted(state["accounts"], key=lambda a: a["checked"])
+            if a["on"] and (instagram or is_channel(a["name"]))]
 
 
 def end() -> dict:
@@ -346,7 +410,9 @@ def _ready(name: str) -> dict | None:
     """지금 요청을 보내도 되는 계정이면 그 기록. 끄거나 뺐거나, 전체가 멈췄거나, 로그인이 없으면 None."""
     state = _load()
     account = _find(state, name)
-    return account if account and account["on"] and not state["paused"] and _logged_in() else None
+    if account and account["on"] and (is_channel(name) or (not state["paused"] and _logged_in())):
+        return account
+    return None
 
 
 def check(name: str) -> dict:
@@ -354,18 +420,21 @@ def check(name: str) -> dict:
     account = _ready(name)
     if account is None:
         return {"posts": []}
+    if is_channel(name):
+        return _check_channel(name, account)
     reels_error = None
+    shown: dict[str, dict] = {}  # 목록에서 본 글 전부(화면에 보여 주는 용도)
     try:
         try:
             who = {"name": name, "id": account["id"]}
             if not who["id"]:
                 who["id"] = _user_id(name)
-            found = _list((_posts_page, _old_posts_page), who, account["seen"], account["start"])
+            found = _list((_posts_page, _old_posts_page), who, account["seen"], account["start"], shown)
             if account["reels"]:
                 time.sleep(PAGE_GAP)
                 try:
                     reels = _list((_reels_page, _old_reels_page), who, account["seen"],
-                                  max(account["start"], account["reels_start"]))
+                                  max(account["start"], account["reels_start"]), shown)
                     found = sorted({p["code"]: p for p in reels + found}.values(), key=lambda p: p["time"])
                 except IgError as e:  # 릴스 탭만 안 되면 일반 게시물은 그대로 받습니다
                     reels_error = e
@@ -395,24 +464,87 @@ def check(name: str) -> dict:
                 current["queue"].append({"code": post["code"], "video": post["video"], "tries": 0})
         reels_detail = f"{reels_error.message} {reels_error.detail}".strip() if reels_error else ""
         current.update(id=who["id"], checked=int(time.time()), error=REELS_FAILED if reels_error else "", detail=reels_detail,
-                       seen=current["seen"][-KEEP_SEEN:])
+                       seen=current["seen"][-KEEP_SEEN:],
+                       latest=sorted(shown.values(), key=lambda p: p["time"], reverse=True)[:KEEP_LATEST])
         result = {"posts": [q["code"] for q in current["queue"]]}
     if reels_error:
         result |= {"error": REELS_FAILED, "detail": reels_detail}
     return result
 
 
-def target(name: str) -> dict:
+def _check_channel(name: str, account: dict) -> dict:
+    """유튜브 채널 하나. 종류마다 목록을 한 번씩 봅니다."""
+    lists = {}
+    try:
+        for kind in account["kinds"]:
+            if lists:
+                time.sleep(1)
+            lists[kind] = youtube.list_posts(name, kind)
+    except Exception as e:
+        error = e if isinstance(e, IgError) else IgError("확인하다가 예상치 못한 오류가 났어요.", 500, f"{type(e).__name__}: {e}")
+        with _edit() as state:
+            if current := _find(state, name):
+                current.update(error=error.message, detail=error.detail)
+        return {"posts": [], "error": error.message, "detail": error.detail}
+
+    with _edit() as state:
+        current = _find(state, name)
+        if current is None:
+            return {"posts": []}
+        fresh = []
+        for kind, found in lists.items():
+            if kind not in current["kinds"]:  # 확인하는 사이에 껐음
+                continue
+            first = kind not in current["based"]  # 처음 보는 종류면 지금 있는 것은 모두 옛 글로 칩니다
+            newest = True
+            for post in found["posts"]:
+                code = post["code"]
+                if code in current["seen"]:
+                    newest = False
+                elif post["wait"]:
+                    current["waiting"] = [*(c for c in current["waiting"] if c != code), code][-20:]
+                elif first:
+                    fresh.append((post, False))
+                elif newest or code in current["waiting"]:
+                    # 이미 본 글보다 뒤에 있는 것은 새 글이 아니라, 다른 글이 지워져 밀려 올라온 옛 글입니다.
+                    fresh.append((post, not current["minutes"] or post["duration"] <= current["minutes"] * 60))
+            if first:
+                current["based"].append(kind)
+        for post, wanted in sorted(fresh, key=lambda f: f[0]["time"]):
+            current["seen"].append(post["code"])
+            current["waiting"] = [c for c in current["waiting"] if c != post["code"]]
+            if wanted and not igdl.is_saved(post["code"]):
+                current["queue"].append({"code": post["code"], "video": True, "tries": 0})
+        latest = [{k: p[k] for k in ("code", "time", "kind", "title", "thumb")} for found in lists.values() for p in found["posts"]]
+        known = next((found for found in lists.values() if found["uploader"]), None)
+        if known:
+            current.update(title=known["title"], uploader=known["uploader"])
+        current.update(checked=int(time.time()), error="", detail="", seen=current["seen"][-KEEP_SEEN:],
+                       latest=sorted(latest, key=lambda p: p["time"], reverse=True)[:KEEP_LATEST])
+        return {"posts": [q["code"] for q in current["queue"]]}
+
+
+def target(name: str, code: str = "") -> dict:
     """글을 받기 직전에 부릅니다. 저장할 곳을 돌려주고, 그사이 계정을 끄거나 뺐으면 비어 있습니다."""
     account = _ready(name)
-    return {k: account[k] for k in ("album", "folder", "photos")} if account else {}
+    if account is None:
+        return {}
+    if is_channel(name):
+        # 큰 영상은 받다가 안드로이드가 앱을 끌 수 있어서, 끝난 뒤가 아니라 시작할 때 횟수를 셉니다.
+        with _edit() as state:
+            for q in (_find(state, name) or {"queue": []})["queue"]:
+                q["tries"] += q["code"] == code
+    where = {k: account[k] for k in ("album", "folder", "photos")}
+    if is_channel(name):
+        where["height"] = account["height"]
+    return where | ({"url": igdl.page_url(code)} if code else {})
 
 
 def saved(name: str, code: str, ok: bool, code_status: int = 0) -> dict:
     """글 하나를 받은 결과를 기록합니다. {"stop": 이번 확인을 여기서 끝낼지, "gave_up": 이 글을 포기했는지}"""
     gave_up = False
     with _edit() as state:
-        if code_status == 429:
+        if code_status == 429 and not is_channel(name):
             state["paused"] = "limit"
         account = _find(state, name)
         entry = next((q for q in account["queue"] if q["code"] == code), None) if account else None
@@ -420,14 +552,17 @@ def saved(name: str, code: str, ok: bool, code_status: int = 0) -> dict:
             account["queue"].remove(entry)
             account.update(saved_at=int(time.time()), error="")
         elif entry:
-            entry["tries"] += 1
+            entry["tries"] += not is_channel(name)  # 유튜브는 target에서 이미 셌습니다
             gave_up = entry["tries"] >= MAX_TRIES
             if gave_up:
                 account["queue"].remove(entry)
             account["error"] = "받지 못한 새 게시물이 있어요." if gave_up else "새 게시물을 받지 못했어요. 다음 확인 때 다시 받아요."
     # 401은 그 글만의 문제일 수 있어 전체를 멈추지는 않고 이번 확인만 끝냅니다.
     # 정말 로그인이 풀렸다면 다음 확인의 첫 요청(목록)에서 드러나 그때 멈춥니다.
-    return {"stop": code_status in (401, 429), "gave_up": gave_up}
+    refused = code_status in (401, 429)
+    if is_channel(name):  # 유튜브가 막으면 이 채널만 건너뜁니다
+        return {"stop": False, "skip": refused, "gave_up": gave_up}
+    return {"stop": refused, "gave_up": gave_up}
 
 
 # ---- 인스타그램에 묻기 ------------------------------------------------------------
@@ -609,14 +744,14 @@ def _unwrap(data: dict) -> dict:
     return data
 
 
-def _list(readers, who: dict, seen: list[str], start: int) -> list[dict]:
+def _list(readers, who: dict, seen: list[str], start: int, shown: dict | None = None) -> list[dict]:
     """새 방식으로 읽고, 응답을 알아볼 수 없을 때만 예전 방식으로 한 번 더 읽습니다."""
     failed = None
     for read_page in readers:
         if failed:
             time.sleep(PAGE_GAP)
         try:
-            return _new_posts(lambda cursor: read_page(who, cursor), seen, start)
+            return _new_posts(lambda cursor: read_page(who, cursor), seen, start, shown)
         except IgError as e:
             if _page and _page["about"] not in e.detail and not failed:
                 e.detail = f"{e.detail} [{_page['about']}]".strip()
@@ -626,8 +761,8 @@ def _list(readers, who: dict, seen: list[str], start: int) -> list[dict]:
     raise failed
 
 
-def _new_posts(read_page, seen: list[str], start: int) -> list[dict]:
-    """start 뒤에 올라왔고 아직 살펴보지 않은 글(오래된 것부터)."""
+def _new_posts(read_page, seen: list[str], start: int, shown: dict | None = None) -> list[dict]:
+    """start 뒤에 올라왔고 아직 살펴보지 않은 글(오래된 것부터). shown을 주면 목록에 있던 글을 모두 담아 줍니다."""
     found: dict[str, dict] = {}
     cursor = ""
     for page in range(MAX_PAGES):
@@ -636,6 +771,9 @@ def _new_posts(read_page, seen: list[str], start: int) -> list[dict]:
         data, cursor = read_page(cursor)
         items = data.get("items")
         posts = [p for p in map(_post, items) if p] if isinstance(items, list) else []
+        for item in items if shown is not None and isinstance(items, list) else []:
+            if (p := _post(item)) and p["code"] not in shown:
+                shown[p["code"]] = {k: p[k] for k in ("code", "time")} | _preview(item, p["video"])
         if not posts and (items or items is None):
             raise IgError(CHANGED, 502, f"항목: {sorted(data)[:20]}")
         if not posts and (data.get("user") or {}).get("is_private"):
@@ -663,6 +801,18 @@ def _post(item) -> dict | None:
         }
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
+
+
+def _preview(item: dict, video: bool) -> dict:
+    """화면에 보여 줄 종류, 글 첫머리, 미리보기 주소. 없으면 빈 문자열입니다(받는 데는 쓰지 않음)."""
+    first = (item.get("carousel_media") or [item])[0]
+    images = first.get("image_versions2") or item.get("image_versions2")
+    images = images.get("candidates") if isinstance(images, dict) else None
+    images = [i for i in images if isinstance(i, dict) and i.get("url")] if isinstance(images, list) else []
+    caption = item.get("caption")
+    text = caption.get("text") if isinstance(caption, dict) else ""
+    return {"kind": "reel" if item.get("product_type") == "clips" else "video" if video else "photo", "title": str(text or "")[:120],
+            "thumb": (igdl._small_thumbnail({"thumbnails": images}) or {}).get("url", "")}
 
 
 def _time_of(code: str) -> int:

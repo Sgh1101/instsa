@@ -22,16 +22,18 @@ import java.io.OutputStream;
 final class Saver {
     /** 갤러리의 어디에 저장할지. 갤러리 앱은 폴더 이름을 앨범 이름으로 보여 줍니다. */
     static final class Target {
-        static final Target DEFAULT = new Target("auto", "InstaSave", false);
+        static final Target DEFAULT = new Target("auto", "InstaSave", false, 0);
 
         final String folder;      // watch.py의 FOLDERS: auto(Movies·Pictures), dcim, download
         final String album;
         final boolean videosOnly; // 사진은 빼고 영상만
+        final int height;         // 유튜브 영상의 화질. 0이면 가장 좋은 것
 
-        Target(String folder, String album, boolean videosOnly) {
+        Target(String folder, String album, boolean videosOnly, int height) {
             this.folder = folder;
             this.album = album;
             this.videosOnly = videosOnly;
+            this.height = height;
         }
     }
 
@@ -94,7 +96,7 @@ final class Saver {
         try {
             PyObject api = PyHost.api(context);
             String json = api.callAttr("save", url, index, context.getCacheDir().getAbsolutePath(), skipSaved,
-                    target.videosOnly).toString();
+                    target.videosOnly, target.height).toString();
             JSONObject o = new JSONObject(json);
             if (o.optBoolean("skipped")) {
                 return Result.skipped();
@@ -111,7 +113,13 @@ final class Saver {
             for (int i = 0; i < files.length(); i++) {
                 JSONObject f = files.getJSONObject(i);
                 String mime = f.getString("mime");
-                last = saveToGallery(context, new File(f.getString("path")), f.getString("name"), mime, target);
+                File file = new File(f.getString("path"));
+                if (!f.optString("audio").isEmpty()) { // 소리를 따로 받은 유튜브 영상
+                    File whole = new File(dir, "whole.mp4");
+                    Muxer.merge(file, new File(f.getString("audio")), whole);
+                    file = whole;
+                }
+                last = saveToGallery(context, file, f.getString("name"), mime, target);
                 lastMime = mime;
                 if (first == null) {
                     first = last;

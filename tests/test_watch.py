@@ -742,3 +742,14 @@ def test_videos_only_on_a_photo_post_is_an_error_without_leftovers(fake_instagra
     cache.mkdir()
     r = json.loads(android_api.save("https://www.instagram.com/p/IMG1/", 0, str(cache), True, True))
     assert r["status"] == 404 and "영상" in r["error"] and list(cache.iterdir()) == []
+
+
+def test_feed_keeps_old_and_new_posts_with_previews(instagram):
+    item = post("NEW", 5) | {"caption": {"text": "안녕"}, "product_type": "clips",
+                             "image_versions2": {"candidates": [{"url": "https://x.cdninstagram.com/a.jpg", "width": 480, "height": 480}]}}
+    add()
+    instagram.routes[FEED] = (200, feed(item, post("OLD", -5)))
+    watch.check("nasa")
+    items = watch.feed()
+    assert [(i["code"], i["kind"], i["title"], bool(i["thumb"])) for i in items] == [("NEW", "reel", "안녕", True), ("OLD", "video", "", False)]
+    assert items[0]["url"] == "https://www.instagram.com/p/NEW/"

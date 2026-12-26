@@ -28,6 +28,8 @@ def _igdl():
         # 안드로이드에는 ffmpeg이 없으므로 영상/음성을 합쳐야 하는 포맷은 받지 않습니다.
         # 인스타그램은 소리가 들어 있는 단일 mp4도 함께 제공합니다.
         igdl.VIDEO_FORMAT = "b[ext=mp4]/b"
+        if ".ytimg.com" not in igdl.ALLOWED_MEDIA_SUFFIXES:
+            igdl.ALLOWED_MEDIA_SUFFIXES += (".ytimg.com",)  # 유튜브 미리보기
         _lib = igdl
     return _lib
 
@@ -37,6 +39,13 @@ def _watch():
     import watch
 
     return watch
+
+
+def _youtube():
+    _igdl()
+    import youtube
+
+    return youtube
 
 
 def init(data_dir):
@@ -67,7 +76,14 @@ def handle(method, path, query):
     q = urllib.parse.parse_qs(query or "")
     try:
         if method == "GET" and path == "/api/info":
-            return _json(200, lib.post_for_ui(q.get("url", [""])[0]))
+            url = q.get("url", [""])[0]
+            if _youtube().is_link(url):
+                post = _youtube().get_post(url)
+                post["saved"] = lib.is_saved(post["code"])
+                for item in post["items"]:
+                    item["thumbnail"] = "/api/thumb?" + urllib.parse.urlencode({"u": item["thumbnail"]})
+                return _json(200, post)
+            return _json(200, lib.post_for_ui(url))
         if method == "GET" and path == "/api/thumb":
             data, ctype = lib.fetch_thumbnail(q.get("u", [""])[0])
             return [200, ctype, data]
@@ -83,6 +99,8 @@ def handle(method, path, query):
             return [200, ctype, data]
         if method == "GET" and path == "/api/watch":
             return _json(200, _watch().status())
+        if method == "GET" and path == "/api/feed":
+            return _json(200, {"items": _watch().feed()})
         if method == "GET" and path == "/api/diag":
             return _json(200, {"text": diagnose(q.get("url", [""])[0])})
         return _json(404, {"error": "없는 주소예요."})
@@ -101,28 +119,48 @@ def watch_call(name, *args):
     """자바가 부르는 자동 저장 기능(watch.py의 함수). 결과는 JSON 문자열입니다."""
     result = getattr(_watch(), name)(*args)
     if name == "check" and result.get("error"):
-        log_error("자동 저장", f"https://www.instagram.com/{args[0]}/", result["error"], result.get("detail", ""))
+        log_error("자동 저장", _watch().profile_url(args[0]), result["error"], result.get("detail", ""))
     return json.dumps(result, ensure_ascii=False)
 
 
-def save(url, index, cache_dir, skip_saved=False, videos_only=False):
+def _clean_leftovers(cache_dir):
+    """받는 도중에 앱이 꺼져서 남은 임시 폴더를 지웁니다(하루 지난 것만)."""
+    for old in Path(cache_dir).glob("save-*"):
+        try:
+            if time.time() - old.stat().st_mtime > 24 * 3600:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def save(url, index, cache_dir, skip_saved=False, videos_only=False, height=0):
     """게시물을 cache_dir 아래 임시 폴더에 받고 JSON 문자열로 결과를 돌려줍니다.
 
     {"dir", "files": [{"path", "name", "mime"}], "code", "uploader"} / {"skipped": true} /
     {"error": "...", "status": 429}. 갤러리 저장과 임시 폴더 정리는 자바가 하고, 갤러리 저장이 끝나면
     자바가 mark_saved를 불러 '저장한 게시물'로 기록합니다(저장이 실패했는데 기록되는 일이 없도록).
     skip_saved=True면 이미 받은 게시물은 인스타그램에 요청하지 않고 건너뜁니다(묶음 저장용).
-    videos_only=True면 사진은 빼고 영상만 받습니다(자동 저장용).
+    videos_only=True면 사진은 빼고 영상만 받습니다(자동 저장용). height는 유튜브 영상의 화질(0이면 가장 좋은 것)입니다.
+    유튜브는 소리를 따로 받으므로 files에 "audio"가 붙고, 자바가 합칩니다.
     """
     lib = _igdl()
     try:
-        code = lib.shortcode(url)
+        youtube = _youtube() if _youtube().is_link(url) else None
+        code = youtube.code_of(url) if youtube else lib.shortcode(url)
         index = int(index)
         if skip_saved and not index and lib.is_saved(code):
             return json.dumps({"skipped": True, "code": code})
+        _clean_leftovers(cache_dir)
         dest = Path(tempfile.mkdtemp(prefix="save-", dir=cache_dir))
         meta = {}
         try:
+            if youtube:
+                got = youtube.fetch(url, dest, int(height))
+                return json.dumps({
+                    "dir": str(dest), "code": code, "uploader": got["uploader"], "thumb_url": got["thumb_url"], "kind": "video",
+                    "files": [{"path": str(got["video"]), "audio": str(got["audio"] or ""), "mime": "video/mp4",
+                               "name": youtube.file_name(got["title"], code)}],
+                }, ensure_ascii=False)
             files = lib.fetch_post(url, dest, only=index or None, meta=meta, videos_only=videos_only)
         except BaseException:
             shutil.rmtree(dest, ignore_errors=True)
@@ -205,7 +243,7 @@ def diagnose(url=""):
         add(f"인스타그램 접속 실패: {type(e).__name__}: {e}")
     if url:
         try:
-            post = lib.get_post(url)
+            post = (_youtube() if _youtube().is_link(url) else lib).get_post(url)
             add(f"게시물 조회 시험: 성공 (항목 {len(post['items'])}개, 계정 {post['uploader']})")
         except lib.IgError as e:
             add(f"게시물 조회 시험: 실패 [{e.status}] {e.message}")
@@ -213,7 +251,7 @@ def diagnose(url=""):
         except Exception as e:
             add(f"게시물 조회 시험: 예외 {type(e).__name__}: {e}")
     for account in _watch().errors():
-        add(f"자동 저장 @{account['name']}: {account['error']}")
+        add(f"자동 저장 {_watch().label(account['name'])}: {account['error']}")
         add(f"  원문: {account['detail'] or '-'}")
     if _ERRORS:
         add("")

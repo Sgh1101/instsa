@@ -163,29 +163,36 @@ public class WatchJobService extends JobService {
             int posts = 0;
             JSONArray names = new JSONArray(call(context, "begin"));
             changed();
+            boolean instagramStopped = false; // 인스타그램이 막혀도 유튜브 채널은 계속 확인합니다
             accounts:
             for (int i = 0; i < names.length(); i++) {
+                String name = names.getString(i);
+                boolean channel = name.startsWith("yt:");
+                if (instagramStopped && !channel) {
+                    continue;
+                }
                 if (i > 0 && rest(stop, ACCOUNT_GAP_MS, ACCOUNT_JITTER_MS)) {
                     break;
                 }
-                String name = names.getString(i);
                 JSONObject found = new JSONObject(call(context, "check", name));
                 changed();
                 if (found.optBoolean("stop")) {
-                    break;
+                    instagramStopped = true;
+                    continue;
                 }
                 JSONArray codes = found.getJSONArray("posts");
                 for (int k = 0; k < codes.length(); k++) {
                     if (++posts > MAX_POSTS || SystemClock.elapsedRealtime() > deadline || rest(stop, POST_GAP_MS, POST_JITTER_MS)) {
                         break accounts;
                     }
-                    JSONObject target = new JSONObject(call(context, "target", name));
+                    String code = codes.getString(k);
+                    JSONObject target = new JSONObject(call(context, "target", name, code));
                     if (target.length() == 0) {
                         break; // 받는 사이에 계정을 끄거나 뺐음
                     }
-                    String code = codes.getString(k);
-                    Saver.Result r = Saver.save(context, "https://www.instagram.com/p/" + code + "/", 0, true,
-                            new Saver.Target(target.getString("folder"), target.getString("album"), !target.getBoolean("photos")));
+                    Saver.Result r = Saver.save(context, target.getString("url"), 0, true,
+                            new Saver.Target(target.getString("folder"), target.getString("album"), !target.getBoolean("photos"),
+                                    channel ? target.getInt("height") : 0));
                     JSONObject next = new JSONObject(call(context, "saved", name, code, r.ok, r.status));
                     if (r.ok && !r.skipped) {
                         saved.merge(name, 1, Integer::sum);
@@ -197,7 +204,11 @@ public class WatchJobService extends JobService {
                     }
                     changed();
                     if (next.optBoolean("stop")) {
-                        break accounts;
+                        instagramStopped = true;
+                        break;
+                    }
+                    if (next.optBoolean("skip")) {
+                        break;
                     }
                 }
             }
@@ -262,7 +273,8 @@ public class WatchJobService extends JobService {
     private static String perAccount(Map<String, Integer> counts) {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, Integer> e : counts.entrySet()) {
-            sb.append(sb.length() > 0 ? ", " : "").append('@').append(e.getKey()).append(' ').append(e.getValue()).append("개");
+            sb.append(sb.length() > 0 ? ", " : "").append('@')
+                    .append(e.getKey().substring(Math.max(e.getKey().lastIndexOf(':'), e.getKey().lastIndexOf('/')) + 1)).append(' ').append(e.getValue()).append("개");
         }
         return sb.toString();
     }

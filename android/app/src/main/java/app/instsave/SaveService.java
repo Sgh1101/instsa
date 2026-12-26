@@ -255,7 +255,7 @@ public class SaveService extends Service {
         if (failed > 0) sb.append(", ").append(failed).append("개 실패");
         if (failed > 0 && firstError != null) sb.append(" (원인: ").append(firstError).append(")");
         if (stopped) {
-            sb.append(". 인스타그램이 요청을 제한하거나 로그인이 필요해서 남은 항목은 멈췄어요. 잠시 뒤 다시 시도해 주세요.");
+            sb.append(". 요청이 제한되었거나 로그인이 필요해서 남은 항목은 멈췄어요. 잠시 뒤 다시 시도해 주세요.");
         }
         return sb.toString();
     }

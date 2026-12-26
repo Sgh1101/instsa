@@ -53,10 +53,12 @@ public class MainActivity extends Activity {
     static final int MAX_BATCH = 30;
 
     private static final Pattern IG_LINK = Pattern.compile(
-            "https?://(?:www\\.|m\\.)?instagram\\.com/(?:[A-Za-z0-9_.]+/)?(?:p|reels?|tv)/[A-Za-z0-9_-]+/?(?:\\?[^\\s]*)?",
+            "https?://(?:(?:www\\.|m\\.)?youtube\\.com/(?:watch\\?(?:\\S*&)?v=|shorts/|live/)|youtu\\.be/)[A-Za-z0-9_-]{11}(?:[?&/#][^\\s]*)?"
+            + "|https?://(?:www\\.|m\\.)?instagram\\.com/(?:[A-Za-z0-9_.]+/)?(?:p|reels?|tv)/[A-Za-z0-9_-]+/?(?:\\?[^\\s]*)?",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern PROFILE_LINK = Pattern.compile(
-            "https?://(?:www\\.|m\\.)?instagram\\.com/[A-Za-z0-9_.]{1,30}/?(?:\\?\\S*)?(?=\\s|$)", Pattern.CASE_INSENSITIVE);
+            "https?://(?:www\\.|m\\.)?instagram\\.com/[A-Za-z0-9_.]{1,30}/?(?:\\?\\S*)?(?=\\s|$)"
+            + "|https?://(?:www\\.|m\\.)?youtube\\.com/(?:@|channel/|c/|user/)\\S+", Pattern.CASE_INSENSITIVE);
 
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
     private WebView web;
@@ -308,6 +310,26 @@ public class MainActivity extends Activity {
                     new Intent(MainActivity.this, BrowseActivity.class).putExtra("name", name == null ? "" : name), REQ_BROWSE));
         }
 
+        /** 인스타그램·유튜브 주소를 앱 안에서(inside) 또는 그 앱으로 엽니다. */
+        @JavascriptInterface
+        public void openPage(String url, boolean inside) {
+            Uri u = Uri.parse(url == null ? "" : url);
+            if (!BrowseActivity.allowed(u)) {
+                return;
+            }
+            runOnUiThread(() -> {
+                if (inside) {
+                    startActivityForResult(new Intent(MainActivity.this, BrowseActivity.class).putExtra("url", url), REQ_BROWSE);
+                    return;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, u));
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "열 수 있는 앱이 없어요", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
         /** 갤러리에 저장된 파일을 갤러리/사진 앱으로 엽니다. 이 앱이 만든 MediaStore 항목만 열 수 있습니다. */
         @JavascriptInterface
         public void openSaved(String uri, String mime) {
@@ -495,7 +517,7 @@ public class MainActivity extends Activity {
         } else if (PROFILE_LINK.matcher(text).find()) {
             deliver(text, "profile"); // 프로필을 공유하면 자동 저장할 계정으로 추가하는 창을 엽니다
         } else {
-            Toast.makeText(this, "인스타그램 게시물 링크가 아니에요", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "인스타그램이나 유튜브 링크가 아니에요", Toast.LENGTH_SHORT).show();
         }
     }
 

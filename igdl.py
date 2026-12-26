@@ -269,6 +269,13 @@ def _prune_thumbs(lib: dict) -> None:
         lib["saved"][code]["th"] = ""
 
 
+def page_url(code: str) -> str:
+    """저장 기록의 코드 → 원래 주소. 유튜브 영상(앱 전용)은 코드 앞에 yt_가 붙어 있습니다."""
+    if re.fullmatch(r"yt_[A-Za-z0-9_-]{11}", code):
+        return f"https://www.youtube.com/watch?v={code[3:]}"
+    return f"https://www.instagram.com/p/{code}/"
+
+
 def recent(limit: int = 30, uploader: str | None = None) -> list[dict]:
     """최근에 받은 게시물(최신순). uploader를 주면 그 계정의 것만."""
     items = []
@@ -278,7 +285,7 @@ def recent(limit: int = 30, uploader: str | None = None) -> list[dict]:
         items.append({
             "code": code, "uploader": v.get("u", ""), "t": int(v.get("t", 0)), "count": int(v.get("n", 0)),
             "kind": v.get("k", ""), "thumb": bool(v.get("th")), "uri": v.get("uri", ""), "mime": v.get("mime", ""),
-            "url": f"https://www.instagram.com/p/{code}/",
+            "url": page_url(code),
         })
     items.sort(key=lambda i: i["t"], reverse=True)
     return items[: max(1, min(int(limit), 200))]
