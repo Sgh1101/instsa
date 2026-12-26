@@ -194,6 +194,42 @@
   .pgrid .tile .th { height: auto; aspect-ratio: 1; border-radius: 10px; }
   .pview .note { margin: 12px 2px 0; color: var(--muted); font-size: .78rem; }
 
+  /* 여러 개 받기 */
+  body.listing main > :not(#lview, #job, .top, #errorBox) { display: none !important; }
+  .job { margin-top: 14px; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+  .job b { display: block; }
+  .job p { margin: 4px 0 0; color: var(--muted); font-size: .84rem; line-height: 1.45; overflow-wrap: anywhere; }
+  .job .bar { margin: 10px 0 6px; }
+  .job .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .job .btn { flex: 1 1 100px; min-height: 44px; }
+  .from { margin-top: 20px; word-break: keep-all; overflow-wrap: anywhere; }
+  .from h2 { font-size: .95rem; margin: 0 0 8px 4px; }
+  .from .note { margin: 8px 4px 0; color: var(--muted); font-size: .8125rem; line-height: 1.45; }
+  .hchips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 10px; padding: 2px 16px; scrollbar-width: none; }
+  .hchips::-webkit-scrollbar { display: none; }
+  .hchips .pick { flex: none; max-width: 60vw; white-space: nowrap; }
+  .lview { word-break: keep-all; overflow-wrap: anywhere; }
+  .lview .pview-head { margin-bottom: 14px; }
+  .lview .group { margin-bottom: 12px; }
+  .lview .pgrid { gap: 12px 6px; }
+  .lview .note { margin: 0 4px 12px; color: var(--muted); font-size: .8125rem; line-height: 1.45; }
+  .lview .acts { display: flex; gap: 8px; margin-bottom: 12px; }
+  .lview .acts .btn { flex: 1; min-height: 44px; white-space: normal; }
+  .lview .more { width: 100%; margin-top: 12px; min-height: 44px; }
+  .ltile { position: relative; min-width: 0; }
+  .ltile b { font-weight: 600; }
+  .ltile .mark { position: absolute; top: 6px; left: 6px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+                 border: 2px solid #fff; background: rgba(0,0,0,.35); color: transparent; }
+  .ltile .mark svg { width: 16px; height: 16px; }
+  .ltile .have { position: absolute; left: 6px; bottom: 6px; padding: 2px 7px; border-radius: 999px; font-size: .68rem; font-weight: 700; color: #fff; background: #1a7f37; }
+  .ltile .have.gone { background: #6b6b6b; }
+  .ltile[aria-checked=true] .th { outline: 3px solid var(--on); outline-offset: -3px; }
+  .ltile[aria-checked=true] .mark { background: var(--on); color: #fff; }
+  .ltile:disabled { opacity: .5; cursor: default; }
+  .from :focus-visible, .lview :focus-visible, .job :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  .osheet[open] { animation: up .3s cubic-bezier(.32,.72,0,1); } @keyframes up { from { transform: translateY(100%); } }
+  .osheet .foot.bad { color: var(--error); }
+
   /* 자동 저장: 목록 */
   .watch { margin-top: 20px; }
   .watch, .sheet, #toast { word-break: keep-all; overflow-wrap: anywhere; }
@@ -327,10 +363,25 @@
     </div>
   </div>
 
+  <!-- 여러 개 받기의 진행 상황(앱 전용). 줄은 앱이 적어 두어서 앱을 껐다 켜도 이어집니다. -->
+  <section id="job" class="job" aria-labelledby="jobTitle" hidden>
+    <b id="jobTitle" role="status"></b>
+    <div class="bar"><i id="jobBar"></i></div>
+    <p id="jobText"></p>
+    <p id="jobWhy" hidden></p>
+    <div class="row">
+      <button id="jobPause" class="btn soft" type="button">멈추기</button>
+      <button id="jobResume" class="btn primary" type="button">이어 받기</button>
+      <button id="jobData" class="btn soft" type="button">데이터로 받기</button>
+      <button id="jobRetry" class="btn soft" type="button">실패한 것 다시</button>
+      <button id="jobCancel" class="btn soft" type="button">그만하기</button>
+      <button id="jobClose" class="btn soft" type="button">닫기</button>
+    </div>
+  </section>
+
   <article id="batch" class="post batch" hidden>
     <div class="batch-head"><b id="batchTitle"></b><span id="batchSub" class="meta"></span></div>
     <ul id="batchList" class="batch-list"></ul>
-    <label id="reSaveRow" class="auto"><input id="reSave" type="checkbox"> 이미 저장한 게시물도 다시 받기</label>
     <div id="batchProgress" class="progress" hidden><div class="bar"><i id="batchBar"></i></div><p id="batchText"></p></div>
   </article>
 
@@ -350,6 +401,12 @@
     <p id="caption" class="caption" title="눌러서 펼치기"></p>
   </article>
   <div id="dock" class="dock" hidden><button id="main" class="btn primary block" type="button"></button></div>
+
+  <section id="from" class="from" aria-labelledby="fromTitle" hidden>
+    <h2 id="fromTitle">계정·채널에서 여러 개 받기</h2>
+    <div id="fromChips" class="hchips" role="group" aria-label="계정 고르기"></div>
+    <p class="note">지금까지 올라온 것을 모두 보고, 안 받은 것만 골라서 받을 수 있어요. 다른 계정은 맨 위 칸에 프로필이나 채널 링크를 넣으세요.</p>
+  </section>
 
   <section id="recent" class="recent" hidden>
     <h2>최근 저장</h2>
@@ -399,6 +456,39 @@
     <p class="note">프로필을 누르면 그 계정에서 저장한 게시물을 볼 수 있고, 거기서 인스타그램을 열어 더 받을 수 있어요. ✕는 저장 기록만 지워요(받은 파일은 그대로).</p>
   </section>
 
+  <section id="lview" class="pview lview" aria-labelledby="lName" hidden>
+    <div class="pview-head">
+      <div class="ring"><div class="avatar" id="lAvatar"></div></div>
+      <div><div class="who" id="lName"></div><div class="meta" id="lMeta" role="status"></div></div>
+      <button id="lBack" class="btn soft back" type="button">닫기</button>
+    </div>
+    <div id="lKinds" class="hchips" role="group" aria-label="목록 고르기"></div>
+    <div id="lFilter" class="hchips" role="group" aria-label="받은 것과 안 받은 것"></div>
+    <div class="group">
+      <label class="cell" id="lTypeRow">종류
+        <select id="lType"><option value="">모두</option><option value="video">영상만</option><option value="photo">사진만</option></select>
+      </label>
+      <label class="cell" id="lLengthRow">길이
+        <select id="lLength"><option value="0">모두</option><option value="60">1분까지</option><option value="180">3분까지</option><option value="600">10분까지</option><option value="1800">30분까지</option><option value="3600">1시간까지</option></select>
+      </label>
+      <label class="cell">기간
+        <select id="lDays"><option value="0">모두</option><option value="7">1주일</option><option value="30">한 달</option><option value="90">석 달</option><option value="365">1년</option></select>
+      </label>
+      <label class="cell">순서
+        <select id="lOrder"><option value="new">최신부터</option><option value="old">오래된 것부터</option></select>
+      </label>
+    </div>
+    <div class="acts">
+      <button id="lAll" class="btn primary" type="button"></button>
+      <button id="lNone" class="btn soft" type="button">선택 해제</button>
+    </div>
+    <p id="lNote" class="note"></p>
+    <div id="lGrid" class="pgrid"></div>
+    <p id="lEmpty" class="note" hidden></p>
+    <button id="lMore" class="btn soft more" type="button">더 보기</button>
+    <div id="lDock" class="dock" hidden><button id="lGo" class="btn primary block" type="button"></button></div>
+  </section>
+
   <section id="pview" class="pview" hidden>
     <div class="pview-head">
       <div class="ring"><div class="avatar" id="pvAvatar"></div></div>
@@ -407,6 +497,7 @@
     </div>
     <div class="row">
       <button id="pvBrowse" class="btn primary" type="button" hidden>앱 안에서 둘러보기</button>
+      <button id="pvList" class="btn soft" type="button" hidden>전체 보고 골라 받기</button>
       <button id="pvOpen" class="btn soft" type="button">인스타그램에서 열기</button>
       <button id="pvWatch" class="btn soft" type="button" hidden></button>
     </div>
@@ -503,7 +594,36 @@
       <div class="group ig"><label class="cell">릴스 탭도 확인<input id="wReels" class="switch" type="checkbox" role="switch" aria-describedby="wReelsNote"></label></div>
       <p id="wReelsNote" class="foot ig">프로필에는 안 올리고 릴스 탭에만 올린 릴스도 받아요. 요청이 늘어서 로그인한 계정이 제한될 위험도 커져요.</p>
       <div id="wSavedGroup" class="group" style="margin-bottom:16px"><button id="wSaved" class="cell link" type="button">저장한 게시물 보기</button></div>
+      <div id="wListGroup" class="group" style="margin-bottom:16px"><button id="wList" class="cell link" type="button">지금까지 올라온 것 골라 받기</button></div>
       <div id="wStopGroup" class="group"><button id="wStop" class="cell stop" type="button">자동 저장 그만하기</button></div>
+    </div>
+  </form>
+</dialog>
+<dialog id="osheet" class="sheet osheet" aria-labelledby="oTitle">
+  <form id="oForm" autocomplete="off" novalidate>
+    <header class="sheet-head">
+      <button id="oCancel" type="button">취소</button>
+      <h2 id="oTitle"></h2>
+      <button type="submit">받기</button>
+    </header>
+    <div class="sheet-body">
+      <p id="oSize" class="foot"></p>
+      <div id="oAlbumField" class="field">
+        <label for="oAlbum">앨범 이름</label>
+        <div class="box"><input id="oAlbum" type="text" enterkeyhint="done" autocorrect="off" spellcheck="false" maxlength="60" aria-describedby="oAlbumErr"></div>
+        <p id="oAlbumErr" class="err" role="alert"></p>
+      </div>
+      <div class="group">
+        <label class="cell">폴더
+          <select id="oFolder"><option value="auto">기본 폴더</option><option value="dcim">DCIM</option><option value="download">Download</option></select>
+        </label>
+        <label class="cell" id="oHeightRow">화질
+          <select id="oHeight"><option value="1080">1080p까지</option><option value="720">720p까지</option><option value="480">480p까지</option><option value="360">360p까지</option></select>
+        </label>
+        <label class="cell">와이파이에서만 받기<input id="oWifi" class="switch" type="checkbox" role="switch"></label>
+        <label class="cell" id="oAgainRow">이미 받은 것도 다시 받기<input id="oAgain" class="switch" type="checkbox" role="switch"></label>
+      </div>
+      <p id="oNote" class="foot"></p>
     </div>
   </form>
 </dialog>
@@ -529,7 +649,6 @@ const pageOf = (name) => (isYoutube(name) ? 'https://www.youtube.com/' + encodeU
 let current = null;
 let mode = 'post';   // 'post'(게시물 1개) | 'batch'(링크 묶음)
 let batchLinks = [];
-let activeBatch = null;
 let busy = false;
 let toastTimer;
 
@@ -566,7 +685,7 @@ function findLinks(text) {
   }
   return out;
 }
-const MAX_BATCH = 30; // 한 번에 너무 많이 요청하면 인스타그램이 계정을 제한할 수 있어요
+const MAX_BATCH = IN_APP ? 200 : 30; // 한 번에 너무 많이 요청하면 인스타그램이 계정을 제한할 수 있어요
 
 async function api(path, options) {
   const res = await fetch(path, options);
@@ -757,7 +876,7 @@ function showBatch(links, source) {
     li.append(kind, code);
     list.append(li);
   }
-  $('reSaveRow').hidden = !IN_APP;   // '이미 받은 게시물 건너뛰기'는 앱에서만(저장 기록을 앱이 관리)
+  if (IN_APP) markBatch(shown);
   $('batchProgress').hidden = true;
   const main = $('main');
   main.disabled = false;
@@ -777,18 +896,24 @@ function updateBatchProgress(done, total, text) {
 
 async function startBatch() {
   if (!batchLinks.length) return;
+  if (IN_APP) return openOptions({ urls: batchLinks, album: 'InstaSave' });
   const btn = $('main');
   btn.disabled = true;
   updateBatchProgress(0, batchLinks.length, '준비 중…');
-  if (IN_APP) {
-    const id = AndroidBridge.saveBatch(JSON.stringify(batchLinks), !$('reSave').checked);
-    if (!id) { toast('저장을 시작하지 못했어요'); btn.disabled = false; return; }
-    activeBatch = id;
-    toast('저장을 시작했어요. 앱을 나가도 계속돼요', 'info', 3000);
-  } else {
-    await webBatch(batchLinks);
-    btn.disabled = false;
-  }
+  await webBatch(batchLinks);
+  btn.disabled = false;
+}
+
+// 링크마다 이미 받은 것인지 표시합니다(앱의 저장 기록과 갤러리를 볼 뿐, 인스타그램에 묻지 않음).
+async function markBatch(links) {
+  const codes = links.map((l) => (YT_RE.test(l) ? 'yt_' : '') + linkCode(l));
+  try {
+    const states = await getJson('/api/bulk/have?codes=' + codes.join(','));
+    if (batchLinks !== links) return;
+    const had = codes.filter((c) => states[c]).length;
+    codes.forEach((c, i) => { if (states[c]) $('batchList').children[i].firstChild.textContent += states[c] === 'have' ? ' · 받음' : ' · 지움'; });
+    if (had) $('batchSub').textContent = `${had}개는 이미 받았던 것이라 건너뛰어요. 다시 받으려면 다음 창에서 켜 주세요.`;
+  } catch { /* 표시는 부가 기능 */ }
 }
 
 // 웹(브라우저) 버전: 한 개씩 순서대로, 인스타그램 요청 제한을 덜 건드리도록 간격을 두고 받습니다.
@@ -851,6 +976,7 @@ function setDetect(source, done, customText) {
 
 function startFrom(text, source) {
   const links = findLinks(text);
+  if (list) closeList();
   if (!links.length) return false;
   if (links.length > 1) { showBatch(links, source); return true; } // 링크가 여러 개면 묶음으로
   $('url').value = links[0];
@@ -863,6 +989,7 @@ $('form').addEventListener('submit', (e) => {
   const typed = $('url').value.trim();
   const links = findLinks(typed); // 입력칸에 글이 섞여 붙여넣어져도 링크만 사용
   if (links.length > 1) return showBatch(links, null);
+  if (!links.length && IN_APP && profileIn(typed)) { $('url').value = ''; $('url').blur(); return openList(profileIn(typed)); } // 프로필·채널 링크
   if (links[0]) $('url').value = links[0];
   lookup(links[0] || typed, null);
 });
@@ -908,6 +1035,7 @@ $('paste').addEventListener('click', async () => {
     const links = findLinks(text);
     if (links.length) markSeen(links.join('\n'));
     if (links.length > 1) return showBatch(links, null);
+    if (!links.length && IN_APP && profileIn(text)) return openList(profileIn(text));
     $('url').value = links[0] || text.trim();
     lookup($('url').value, null);
   } catch {
@@ -1072,6 +1200,8 @@ async function renderProfileView() {
 function showProfile(name) {
   viewProfile = name;
   $('pvBrowse').hidden = !IN_APP;
+  $('pvList').hidden = !IN_APP;
+  $('from').hidden = true;
   $('pvOpen').textContent = isYoutube(name) ? '유튜브에서 열기' : '인스타그램에서 열기';
   $('pvNote').textContent = isYoutube(name)
     ? '"앱 안에서 둘러보기"로 채널을 열고, 받고 싶은 영상을 열어 "이 영상 저장"을 누르세요.'
@@ -1090,10 +1220,12 @@ function closeProfile() {
   viewProfile = null;
   $('pview').hidden = true;
   $('watch').hidden = !IN_APP;
+  $('from').hidden = !IN_APP;
   renderFeed();
   loadLibrary();
 }
 $('pvBack').addEventListener('click', closeProfile);
+$('pvList').addEventListener('click', () => { const name = viewProfile; closeProfile(); openList(name); });
 $('pvOpen').addEventListener('click', () => viewProfile && openProfile(viewProfile));
 $('pvBrowse').addEventListener('click', () => {
   if (viewProfile && IN_APP) { if (isYoutube(viewProfile)) AndroidBridge.openPage(pageOf(viewProfile), true); else AndroidBridge.openBrowse(viewProfile); }
@@ -1108,6 +1240,7 @@ function loadLibrary() {
       const [profiles, recent] = await Promise.all([getJson('/api/profiles'), getJson('/api/recent?limit=30')]);
       renderProfiles(profiles.profiles);
       renderRecent(recent.items);
+      if (IN_APP) renderFrom();
       await renderProfileView();
     } catch { /* 목록이 없어도 앱은 동작 */ }
   }, 250);
@@ -1264,6 +1397,7 @@ function renderWatch(s) {
   $('watchLast').innerHTML = checking ? ICON_SPIN : '';
   $('watchLast').append(checking ? '확인하는 중…' : s.checked ? `${relativeTime(s.checked)} 확인` : '');
   renderNotice(s);
+  renderFrom();
   if (viewProfile) renderWatchButton();
 }
 
@@ -1424,6 +1558,7 @@ function syncSheet() {
   const folder = $('wFolder').value;
   $('wAlbum').placeholder = shortName(name) || '비워 두면 계정 이름으로 만들어요';
   $('wNameClear').hidden = !$('wName').value;
+  $('wListGroup').hidden = !name;
   $('sheetDone').disabled = !editing && !$('wName').value.trim();
   $('wFolder').options[0].textContent = photos ? 'Movies · Pictures' : 'Movies';
   for (const b of $('wPicks').children) b.setAttribute('aria-pressed', String(b.dataset.name === name));
@@ -1503,6 +1638,7 @@ if (IN_APP) {
     }
     $('watch').scrollIntoView({ behavior: CALM.matches ? 'auto' : 'smooth', block: 'nearest' });
   });
+  $('wList').addEventListener('click', () => { const name = editing || typedName(); closeSheet(); openList(name); });
   $('wSaved').addEventListener('click', () => { const name = savedAs(watched(editing)); if (dismissSheet()) showProfile(name); });
   $('wStop').addEventListener('click', () => {
     const name = editing;
@@ -1536,7 +1672,14 @@ if (IN_APP) {
   }
 
   // 뒤로 가기: 창이 열려 있으면 창만 닫고 true를 돌려줍니다(앱은 닫히지 않음).
-  window.__back = () => { if (!sheet.open) return false; dismissSheet(); return true; };
+  window.__back = () => {
+    if (sheet.open) dismissSheet();
+    else if ($('osheet').open) $('osheet').close();
+    else if (list) closeList();
+    else if (viewProfile) closeProfile();
+    else return false;
+    return true;
+  };
   // 앱이 확인을 시작하거나, 하나 받을 때마다, 끝났을 때 부릅니다.
   let watchTimer;
   window.__watchChanged = (name) => {
@@ -1547,10 +1690,356 @@ if (IN_APP) {
   window.addEventListener('focus', loadWatch);
   window.addEventListener('focus', loadFeed);
   $('feedMore').addEventListener('click', () => { feedShown += FEED_STEP; renderFeed(); });
-  $('url').placeholder = '인스타·유튜브 링크';
+  $('url').placeholder = '영상·게시물·채널 링크';
   $('url').setAttribute('aria-label', '인스타그램 또는 유튜브 링크');
   loadWatch();
   loadFeed();
+}
+
+/* ---------- 여러 개 받기(앱 전용) ---------- */
+// 목록을 읽고 받은 것을 가려내는 일과 받는 줄은 앱(bulk.py)이 맡고, 화면은 보여 주고 고르기만 합니다.
+const LIST_KINDS = { youtube: [['videos', '일반 영상'], ['shorts', '쇼츠'], ['lives', '라이브 다시보기']], instagram: [['posts', '게시물'], ['reels', '릴스 탭']] };
+const LIST_STEP = 60;
+const LIST_PAGES = 50;         // 인스타그램에서 한 번에 이어서 불러올 쪽수
+const MB_PER_MIN = { 1080: 28, 720: 14, 480: 7, 360: 4 };   // 용량 어림
+let list = null;               // {name, title, uploader, kind, lists: {종류: {items, codes, key, more}}, picked: Map(코드 → 글), filter, shown, busy, stop, free}
+let job = { state: '' };
+const listImages = new Map();  // 미리보기 주소 → 그림(다시 그릴 때 또 받지 않게)
+
+const pageList = () => list.lists[list.kind];
+
+function openList(name) {
+  if (!name) return;
+
+  const kind = LIST_KINDS[isYoutube(name) ? 'youtube' : 'instagram'][0][0];
+  if (viewProfile) closeProfile();
+  list = { name, title: '', uploader: name, kind, lists: {}, picked: new Map(), filter: '', shown: LIST_STEP, busy: false, stop: false, free: 0 };
+  hideError();
+  for (const id of ['lType', 'lLength', 'lDays', 'lOrder']) $(id).selectedIndex = 0;
+  $('lTypeRow').hidden = isYoutube(name);
+  $('lLengthRow').hidden = !isYoutube(name);
+  document.body.classList.add('listing');
+  $('lview').hidden = false;
+  window.scrollTo(0, 0);
+  switchKind(kind);
+}
+
+function closeList() {
+  if (list) list.stop = true;
+  list = null;
+  document.body.classList.remove('listing');
+  $('lview').hidden = true;
+  $('lGrid').replaceChildren();
+  listImages.clear();
+  showDock(false);
+  loadLibrary();
+}
+
+function switchKind(kind) {
+  if (list.busy) return;
+  list.kind = kind;
+  list.shown = LIST_STEP;
+  if (list.lists[kind]) return renderList();
+  list.lists[kind] = { items: [], codes: new Set(), key: '', more: true };
+  readMore();
+}
+
+// 다음 쪽을 불러옵니다. all이면 끝까지(인스타그램은 LIST_PAGES쪽까지). 끝까지 갔으면 true
+async function readMore(all = false) {
+  const mine = list, box = pageList();
+  if (mine.busy) return false;
+  mine.busy = true;
+  mine.stop = false;
+  mine.reading = all;
+  renderList();
+  try {
+    for (let page = 1; box.more && !mine.stop; page++) {
+      const r = await getJson('/api/bulk/list?' + new URLSearchParams({ name: mine.name, kind: mine.kind, key: box.key }));
+      if (list !== mine) return false;
+      box.key = r.key;
+      box.more = r.more;
+      mine.title = r.title || mine.title;
+      mine.uploader = r.uploader || mine.uploader;
+      mine.free = r.free;
+      for (const i of r.items) if (!box.codes.has(i.code)) { box.codes.add(i.code); box.items.push(i); }
+      if (!all) break;
+      renderListHead();
+      if (page >= LIST_PAGES && !isYoutube(mine.name)) break;
+    }
+  } catch (e) {
+    if (list === mine) { toast(e.message); showError(e.message, e.detail, pageOf(mine.name)); }
+  } finally {
+    mine.busy = mine.reading = false;
+    if (list === mine) renderList();
+  }
+  return !box.more;
+}
+
+// 종류·길이·기간에 맞는 것
+function matching() {
+  const type = $('lType').value, length = Number($('lLength').value), since = Date.now() / 1000 - Number($('lDays').value) * 86400;
+  return pageList().items.filter((i) => (!type || i.video === (type === 'video')) && (!length || (i.duration || 0) <= length)
+    && ($('lDays').value === '0' || i.time >= since));
+}
+const FILTERS = [['', '안 받은 것'], ['have', '받은 것'], ['gone', '지운 것'], ['all', '전체']];
+const inFilter = (i, filter) => filter === 'all' || i.state === filter;
+function visible() {
+  const items = matching().filter((i) => inFilter(i, list.filter));
+  return $('lOrder').value === 'old' ? items.reverse() : items;
+}
+// '전체 선택'이 고를 것. '전체'를 보고 있어도 이미 받은 것과 지운 것은 빼고 고릅니다.
+const pickable = () => visible().filter((i) => !i.wait && (list.filter !== 'all' || !i.state));
+
+function chip(label, on, run) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'pick';
+  b.textContent = label;
+  b.setAttribute('aria-pressed', String(on));
+  b.addEventListener('click', run);
+  return b;
+}
+
+function renderListHead() {
+  const box = pageList(), all = matching();
+  const count = (f) => all.filter((i) => inFilter(i, f)).length;
+  $('lAvatar').textContent = (shortName(list.uploader)[0] || '?').toUpperCase();
+  $('lName').textContent = list.title || '@' + shortName(list.uploader);
+  $('lMeta').textContent = box.items.length ? `${box.items.length}개 불러옴${box.more ? '' : ' · 끝까지 봤어요'}` : list.busy ? '불러오는 중…' : '';
+  $('lKinds').replaceChildren(...LIST_KINDS[isYoutube(list.name) ? 'youtube' : 'instagram'].map(([k, label]) => {
+    const b = chip(label, k === list.kind, () => k !== list.kind && switchKind(k));
+    b.disabled = list.busy;
+    return b;
+  }));
+  $('lFilter').replaceChildren(...FILTERS.filter(([f]) => f !== 'gone' || count(f) || list.filter === f)
+    .map(([f, label]) => chip(`${label} ${count(f)}`, f === list.filter, () => { list.filter = f; list.shown = LIST_STEP; renderList(); })));
+  const n = pickable().length;
+  $('lAll').disabled = list.busy && !list.reading || (!n && !box.more);
+  $('lAll').textContent = list.reading ? `멈추기 (${box.items.length}개 불러옴)` : box.more ? '끝까지 불러와 전체 선택' : `전체 선택 (${n}개)`;
+  $('lNone').hidden = !list.picked.size;
+  $('lNote').textContent = isYoutube(list.name) ? '' : '인스타그램은 천천히 불러와요. 많이 불러오고 받을수록 로그인한 부계정이 제한될 수 있어요.';
+  $('lNote').hidden = isYoutube(list.name);
+  $('lGo').innerHTML = ICON_DL + '<span></span>';
+  $('lGo').lastChild.textContent = `${list.picked.size}개 받기`;
+  $('lDock').hidden = !list.picked.size;
+  document.body.classList.toggle('has-dock', !!list.picked.size);
+}
+
+function renderList() {
+  renderListHead();
+  const box = pageList(), items = visible();
+  $('lGrid').replaceChildren(...items.slice(0, list.shown).map(listTile));
+  $('lEmpty').hidden = items.length > 0;
+  $('lEmpty').textContent = list.busy ? '불러오는 중…' : !box.items.length ? '여기에는 올라온 것이 없어요.' : list.filter === '' && !matching().some((i) => !i.state)
+    ? '불러온 것은 모두 받았어요.' : '조건에 맞는 것이 없어요.';
+  $('lMore').hidden = !(box.more || items.length > list.shown);
+  $('lMore').disabled = list.busy && items.length <= list.shown;
+  $('lMore').textContent = $('lMore').disabled ? '불러오는 중…' : '더 보기';
+}
+
+function listTile(item) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'tile ltile';
+  b.setAttribute('role', 'checkbox');
+  b.setAttribute('aria-checked', String(list.picked.has(item.code)));
+  b.disabled = item.wait;
+  const th = document.createElement('div');
+  th.className = 'th';
+  if (item.thumb) {
+    if (!listImages.has(item.thumb)) {
+      const img = document.createElement('img');
+      img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.src = item.thumb;
+      img.addEventListener('error', () => img.remove());
+      listImages.set(item.thumb, img);
+    }
+    th.append(listImages.get(item.thumb));
+  }
+  const mark = document.createElement('span');
+  mark.className = 'mark';
+  mark.innerHTML = ICON_CHECK;
+  const badge = document.createElement('span');
+  badge.className = 'badge';
+  badge.textContent = item.wait ? '공개 전' : item.duration ? clock(item.duration) : item.count > 1 ? `${item.count}장` : item.kind === 'shorts' ? '쇼츠' : item.video ? '영상' : '사진';
+  th.append(mark, badge);
+  const state = { have: '받음', gone: '지움' }[item.state];
+  if (state) {
+    const e = document.createElement('span');
+    e.className = 'have ' + item.state;
+    e.textContent = state;
+    th.append(e);
+  }
+  const title = document.createElement('b');
+  title.textContent = item.title || (item.video ? '영상' : '사진');
+  const when = document.createElement('small');
+  when.textContent = item.time ? relativeTime(item.time) : '';
+  b.setAttribute('aria-label', [title.textContent, badge.textContent, when.textContent, state].filter(Boolean).join(', '));
+  b.append(th, title, when);
+  b.addEventListener('click', () => {
+    if (!list.picked.delete(item.code)) list.picked.set(item.code, item);
+    b.setAttribute('aria-checked', String(list.picked.has(item.code)));
+    renderListHead();
+  });
+  return b;
+}
+const clock = (sec) => { const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = String(sec % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`; };
+
+async function pickAll() {
+  if (list.reading) { list.stop = true; $('lAll').disabled = true; return; }
+  const mine = list, whole = !pageList().more || await readMore(true);
+  if (list !== mine) return;
+  const items = pickable();
+  for (const i of items) mine.picked.set(i.code, i);
+  renderList();
+  if (!whole) toast(`불러온 것 중 ${items.length}개를 골랐어요. 더 있으니 이어서 불러오려면 다시 눌러 주세요.`, 'info', 6000);
+}
+
+/* 받기 옵션 창. ask: {posts} 또는 {urls} */
+let ask = null;
+function openOptions(next) {
+  ask = next;
+  const n = (ask.posts || ask.urls).length;
+  const youtube = ask.posts ? isYoutube(list.name) : ask.urls.some((u) => YT_RE.test(u));
+  $('oTitle').textContent = `${n}개 받기`;
+  $('oAlbum').value = '';
+  $('oAlbum').placeholder = ask.album;
+  $('oFolder').value = store.get('oFolder') || 'auto';
+  $('oHeight').value = store.get('oHeight') || '1080';
+  $('oWifi').checked = store.get('oWifi') !== '0';
+  $('oAgain').checked = false;
+  $('oAgainRow').hidden = !!ask.posts;     // 목록에서는 받은 것을 직접 고른 것이므로 묻지 않습니다
+  $('oHeightRow').hidden = !youtube;
+  const notes = ['하나씩 쉬어 가며 받아요. 앱을 나가도 계속되고, 멈췄다가 이어 받을 수 있어요.'];
+  if (ask.photos === false) notes.push('‘영상만’을 골라서, 여러 장짜리 글에서도 사진은 빼고 받아요.');
+  if (!youtube || ask.urls) notes.push('인스타그램은 요청이 30번 쌓일 때마다 3분씩 쉬어요.');
+  $('oNote').textContent = notes.join(' ');
+  optionError('');
+  syncOptions();
+  $('osheet').showModal();
+}
+function syncOptions() {
+  const videos = ask.posts && isYoutube(list.name) ? ask.posts : null;
+  $('oSize').hidden = !videos;
+  if (!videos) return;
+  const minutes = videos.reduce((sum, i) => sum + (i.duration || 30), 0) / 60;     // 쇼츠 목록에는 길이가 없습니다
+  const need = minutes * MB_PER_MIN[$('oHeight').value] * 2 ** 20;
+  const gb = (b) => b < 2 ** 30 ? `${Math.max(1, Math.round(b / 2 ** 20))}MB` : `${(b / 2 ** 30).toFixed(1)}GB`;
+  const tight = list.free && need > list.free - 500 * 2 ** 20;
+  $('oSize').textContent = `어림잡아 ${gb(need)} · 폰에 남은 공간 ${gb(list.free)}` + (tight ? '. 모자랄 수 있어요. 화질을 낮추거나 나눠서 받아 주세요.' : '');
+  $('oSize').classList.toggle('bad', !!tight);
+}
+function optionError(message) {
+  $('oAlbumField').classList.toggle('bad', !!message);
+  $('oAlbumErr').textContent = message;
+}
+
+function bulkCall(kind, args = {}) {
+  try {
+    const r = JSON.parse(AndroidBridge.bulk(kind, JSON.stringify(args)));
+    renderJob(r.job);
+    return r;
+  } catch { return { ok: false, error: '앱을 다시 열어 주세요.' }; }
+}
+
+function renderJob(j) {
+  const was = job.state;
+  job = j;
+  $('job').hidden = !j.state;
+  if (!j.state) return;
+  const run = j.state === 'run', pause = j.state === 'pause', done = j.state === 'done';
+  const title = done ? (j.failed ? '받기를 마쳤어요. 실패한 것이 있어요' : '다 받았어요') : pause ? `멈춰 있어요 (${j.done}/${j.total})` : `받는 중 (${j.done}/${j.total})`;
+  if ($('jobTitle').textContent !== title) $('jobTitle').textContent = title;
+  $('jobBar').style.width = (j.total ? (j.done / j.total) * 100 : 0) + '%';
+  $('jobText').textContent = j.text;
+  const why = pause && j.why ? j.why : j.resting ? '요청 제한을 피하려고 3분 쉬는 중이에요.' : j.reasons.length ? '실패한 까닭: ' + j.reasons.join(' / ') : '';
+  $('jobWhy').textContent = why;
+  $('jobWhy').hidden = !why;
+  $('jobPause').hidden = !run;
+  $('jobResume').hidden = !pause;
+  $('jobData').hidden = !(pause && j.wifi && j.why.includes('와이파이'));
+  $('jobRetry').hidden = !(j.failed && !run);
+  $('jobCancel').hidden = !pause;
+  $('jobClose').hidden = !done;
+  if (was && was !== j.state && done) toast(j.text, j.failed ? 'error' : 'info', 5000);
+}
+
+function renderFrom() {
+  const names = [...new Set([...watchState.accounts.map((a) => a.name), ...savedProfiles.filter((n) => !watched(n))])];
+  $('from').hidden = !!viewProfile;
+  $('fromChips').hidden = !names.length;
+  $('fromChips').replaceChildren(...names.map((n) => chip(watched(n) ? nameOf(watched(n)) : '@' + shortName(n), false, () => openList(n))));
+  for (const b of $('fromChips').children) b.removeAttribute('aria-pressed');
+}
+
+if (IN_APP) {
+  $('lBack').addEventListener('click', closeList);
+  $('lAll').addEventListener('click', pickAll);
+  $('lNone').addEventListener('click', () => { list.picked.clear(); renderList(); });
+  $('lMore').addEventListener('click', () => {
+    list.shown += LIST_STEP;
+    if (visible().length < list.shown && pageList().more) readMore(); else renderList();
+  });
+  for (const id of ['lType', 'lLength', 'lDays', 'lOrder']) $(id).addEventListener('change', () => {
+    list.shown = LIST_STEP;
+    // 조건을 바꿔서 안 보이게 된 것을 모르는 채 받지 않도록 선택에서 뺍니다.
+    if (id !== 'lOrder') { const shown = new Set(matching().map((i) => i.code)); for (const i of pageList().items) if (!shown.has(i.code)) list.picked.delete(i.code); }
+    renderList();
+  });
+  $('lGo').addEventListener('click', () => {
+    const a = watched(list.uploader) || watched(list.name);
+    const posts = [...list.picked.values()].sort((x, y) => ($('lOrder').value === 'old' ? x.time - y.time : y.time - x.time));
+    openOptions({ posts, album: a ? a.album : shortName(list.uploader), photos: isYoutube(list.name) || $('lType').value !== 'video' });
+  });
+  $('oCancel').addEventListener('click', () => $('osheet').close());
+  $('osheet').addEventListener('click', (e) => { if (e.target === $('osheet')) $('osheet').close(); });
+  $('oForm').addEventListener('input', () => { optionError(''); syncOptions(); });
+  $('oForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    for (const id of ['oFolder', 'oHeight']) store.set(id, $(id).value);
+    store.set('oWifi', $('oWifi').checked ? '1' : '0');
+    const r = bulkCall('start', {
+      ...(ask.urls ? { urls: ask.urls, again: $('oAgain').checked } : { posts: ask.posts.map((i) => ({ code: i.code, again: !!i.state })) }),
+      album: $('oAlbum').value.trim() || ask.album, folder: $('oFolder').value, height: Number($('oHeight').value), photos: ask.photos !== false, wifi: $('oWifi').checked,
+    });
+    if (!r.ok && r.field === 'album') { optionError(r.error); $('oAlbum').focus(); return; }
+    $('osheet').close();
+    if (!r.ok) return toast(r.error);
+    if (ask.urls) { $('batch').hidden = true; showDock(false); mode = 'post'; $('url').value = ''; }
+    else { list.picked.clear(); renderList(); }
+    if (r.job.state === 'done') toast('모두 이미 받은 것이에요', 'info');
+    window.scrollTo({ top: 0, behavior: CALM.matches ? 'auto' : 'smooth' });
+  });
+  $('jobPause').addEventListener('click', () => bulkCall('pause'));
+  $('jobResume').addEventListener('click', () => bulkCall('resume'));
+  $('jobData').addEventListener('click', () => bulkCall('resume', { any_network: true }));
+  $('jobRetry').addEventListener('click', () => bulkCall('retry'));
+  $('jobClose').addEventListener('click', () => bulkCall('clear'));
+  $('jobCancel').addEventListener('click', () => { if (confirm(`남은 ${job.left}개를 그만 받을까요?\n이미 받은 파일은 그대로예요.`)) bulkCall('clear'); });
+
+  // 하나 받을 때마다 앱이 부릅니다. 보고 있는 목록의 '받음' 표시도 함께 고칩니다.
+  let markTimer;
+  window.__bulkChanged = () => {
+    bulkCall('status');
+    loadLibrary();
+    clearTimeout(markTimer);
+    markTimer = setTimeout(refreshMarks, 400);
+  };
+  // 앱이 꺼져서 끊긴 줄이 있으면 이어서 받습니다(직접 멈춘 것은 그대로 둡니다).
+  bulkCall('open');
+  $('from').hidden = false;
+}
+async function refreshMarks() {
+  if (!list || list.busy) return;
+  const mine = list, box = pageList();
+  const shown = visible().slice(0, list.shown).filter((i) => i.state !== 'have').map((i) => i.code).slice(0, 300);
+  if (!shown.length) return;
+  try {
+    const states = await getJson('/api/bulk/have?codes=' + shown.join(','));
+    if (list !== mine) return;
+    let changed = false;
+    for (const i of box.items) if (states[i.code] && states[i.code] !== i.state) { i.state = states[i.code]; changed = true; }
+    if (changed) renderList();
+  } catch { /* 다음에 다시 */ }
 }
 
 /* ---------- 시작 ---------- */
@@ -1588,23 +2077,10 @@ if (IN_APP) {
     startFrom(links.join('\n'), source === 'share' ? 'share' : 'clipboard');
   };
 
-  // 묶음 저장 진행(서비스가 하나 끝낼 때마다 호출). 화면이 꺼져 있던 동안의 결과는 알림으로 갑니다.
+  // '공유 → 바로 저장'과 둘러보기에서 시작한 저장의 진행. 화면이 꺼져 있던 동안의 결과는 알림으로 갑니다.
   window.__batch = (batch, done, total, saved, skipped, failed, stopped, finished, message) => {
     loadLibrary();   // 하나 끝날 때마다 '최근 저장'에 반영(짧은 시간에 여러 번 불려도 한 번만 다시 그림)
-    if (batch !== activeBatch) {
-      // 이 화면이 시작한 묶음이 아님(화면을 다시 열었거나 다른 묶음). 진행 화면은 건드리지 않고 끝났다면 요약만 알립니다.
-      if (finished) { toast(message, stopped || failed ? 'error' : 'info', 7000); loadLibrary(); }
-      return;
-    }
-    const detail = `${saved}개 저장${skipped ? `, ${skipped}개는 이미 받아서 건너뜀` : ''}${failed ? `, ${failed}개 실패` : ''}`;
-    updateBatchProgress(done, total, finished ? message : `${done}/${total} 처리 중… (${detail})`);
-    if (finished) {
-      activeBatch = null;
-      if (mode === 'batch') $('main').disabled = false; // 지금 묶음 화면일 때만(낱개 저장 중인 버튼은 건드리지 않음)
-      toast(message, stopped || failed ? 'error' : 'info', 7000);
-      if (stopped || failed) showError(message, '', batchLinks[0]); // 원인은 message에 들어 있고, 진단 버튼으로 더 볼 수 있음
-      loadLibrary();
-    }
+    if (finished) toast(message, stopped || failed ? 'error' : 'info', 7000);
   };
   window.__profilesChanged = () => { loadLibrary(); loadFeed(); };
 

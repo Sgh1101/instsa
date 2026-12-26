@@ -467,7 +467,8 @@ def fetch_thumbnail(url: str) -> tuple[bytes, str]:
     return upstream.content, ctype
 
 
-def _download_image(url: str, dest_stem: Path) -> Path:
+def _download_image(url: str, dest_stem: Path, video: bool = False) -> Path:
+    """사진(video면 영상) 파일 하나를 주소에서 바로 받습니다."""
     if not is_allowed_media_url(url):
         raise IgError("허용되지 않은 이미지 주소입니다.", 502)
     try:
@@ -479,13 +480,16 @@ def _download_image(url: str, dest_stem: Path) -> Path:
             allow_redirects=False,  # 허용 목록 밖으로 리다이렉트되는 것을 막습니다.
         )
         resp.raise_for_status()
-        ext = _IMAGE_EXT.get(resp.headers.get("Content-Type", "").split(";")[0].strip(), ".jpg")
+        ctype = resp.headers.get("Content-Type", "").split(";")[0].strip()
+        if video and ctype != "video/mp4":
+            raise IgError("영상 파일이 아닙니다.", 502)
+        ext = ".mp4" if video else _IMAGE_EXT.get(ctype, ".jpg")
         path = dest_stem.with_suffix(ext)
         size = 0
         with open(path, "wb") as f:
             for chunk in resp.iter_content(64 * 1024):
                 size += len(chunk)
-                if size > MAX_IMAGE_BYTES:
+                if size > MAX_IMAGE_BYTES and not video:
                     raise IgError("이미지가 너무 큽니다.", 502)
                 f.write(chunk)
     except requests.RequestException as e:

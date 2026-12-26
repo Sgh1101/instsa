@@ -2,19 +2,26 @@ package app.instsave;
 
 import android.app.Notification;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -26,6 +33,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  *  - 요청 제한(429)이나 로그인 필요(401)가 나오면 남은 항목을 중단하고(계속하면 계정만 더 막힘),
  *  - 이미 받은 게시물은 인스타그램에 요청하지 않고 건너뛰며,
  *  - 끝나면 알림 한 번으로 요약합니다.
+ *
+ * "여러 개 받기"는 줄을 파이썬(bulk.py)이 파일에 적어 두고, 여기서는 하나씩 꺼내 받습니다. 하나 받을 때마다
+ * 차례를 다시 서기 때문에, 수백 개를 받는 중에도 낱개 저장이 그 사이에 끼어들 수 있습니다.
  */
 public class SaveService extends Service {
     /** 화면이 떠 있을 때 결과를 화면(JS)으로 돌려주는 통로. 화면이 없으면 null. */
@@ -39,6 +49,8 @@ public class SaveService extends Service {
     static volatile Listener listener;
     /** 인앱 브라우저(BrowseActivity)가 자기가 시작한 저장의 결과를 받는 자리. 메인 화면의 listener와 따로 둡니다. */
     static volatile Listener browseListener;
+    /** 여러 개 받기의 상황이 바뀔 때마다 화면에 알리는 통로. 화면이 없으면 null. */
+    static volatile Runnable onBulk;
     /** 앱이 화면에 보이는 중인가. 보이면 결과를 화면에 알리므로 완료 알림은 생략합니다. */
     static volatile boolean appVisible;
 
@@ -63,16 +75,25 @@ public class SaveService extends Service {
     private static final Map<Integer, Batch> BATCHES = new ConcurrentHashMap<>();
     private static final AtomicInteger NEXT_BATCH = new AtomicInteger(1);
 
+    private static final String ACTION_BULK = "bulk";
+    private static final String ACTION_BULK_PAUSE = "bulk_pause";
     private static final int FGS_ID = 1;
     private static final long WAKE_LOCK_MS = 10 * 60 * 1000L;
     private static final int GAP_MIN_MS = 3000;
     private static final int GAP_JITTER_MS = 3000;
+    private static final int BULK_DONE_ID = 4;
+    private static final long BULK_WAKE_MS = 60 * 60 * 1000L;
 
     private final AtomicInteger pending = new AtomicInteger();
     private final AtomicInteger sessionTotal = new AtomicInteger();
     private final AtomicInteger sessionDone = new AtomicInteger();
     private final Random random = new Random();
-    private ExecutorService worker;
+    private ScheduledExecutorService worker;
+    private PowerManager.WakeLock bulkWake;
+    private boolean bulkRunning;    // 여러 개 받기가 도는 중(아래 두 값과 함께 this로 잠금)
+    private boolean bulkAsked;      // 도는 중에 줄이 늘었거나 다시 시작을 눌렀음
+    private long bulkWaitUntil;     // 다음 것을 받을 시각(worker에서만 씀)
+    private volatile JSONObject bulkStatus;
     private NotificationManager nm;
 
     /** 낱개 저장. 앱이 화면에 있을 때 불러야 합니다(안드로이드 12+는 백그라운드에서 포그라운드 서비스를 시작할 수 없음). */
@@ -101,10 +122,15 @@ public class SaveService extends Service {
         context.startForegroundService(i);
     }
 
+    /** 여러 개 받기를 시작하거나 이어 갑니다. 이미 도는 중이면 늘어난 줄까지 계속 받습니다. */
+    static void startBulk(Context context) {
+        context.startForegroundService(new Intent(context, SaveService.class).setAction(ACTION_BULK));
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
-        worker = Executors.newSingleThreadExecutor();
+        worker = Executors.newSingleThreadScheduledExecutor();
         nm = Notifications.manager(this);
     }
 
@@ -115,6 +141,31 @@ public class SaveService extends Service {
             startForeground(FGS_ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
             stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_BULK_PAUSE.equals(intent.getAction())) { // 알림의 '멈추기'. 받던 것까지는 마저 받습니다
+            startForeground(FGS_ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            pending.incrementAndGet();
+            new Thread(() -> {
+                try {
+                    bulk("action", "pause", "{}");
+                    tellScreen();
+                } finally {
+                    leave();
+                }
+            }).start();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_BULK.equals(intent.getAction())) {
+            startForeground(FGS_ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            synchronized (this) {
+                bulkAsked = true;
+                if (!bulkRunning) {
+                    bulkRunning = true;
+                    pending.incrementAndGet();
+                    worker.submit(this::bulkStep);
+                }
+            }
             return START_NOT_STICKY;
         }
         final int id = intent.getIntExtra("id", 0);
@@ -160,6 +211,11 @@ public class SaveService extends Service {
         }
 
         sessionDone.incrementAndGet();
+        leave();
+    }
+
+    /** 할 일이 하나 끝났습니다. 남은 것이 없으면 서비스를 닫습니다. */
+    private void leave() {
         if (pending.decrementAndGet() == 0) {
             stopForeground(STOP_FOREGROUND_REMOVE);
             sessionTotal.set(0);
@@ -168,6 +224,97 @@ public class SaveService extends Service {
         } else {
             nm.notify(FGS_ID, progressNotification());
         }
+    }
+
+    // ---- 여러 개 받기 --------------------------------------------------------------
+
+    /** 줄에서 하나를 꺼내 받고, 쉬었다가 다시 차례를 섭니다. */
+    private void bulkStep() {
+        if (bulkWake == null) {
+            bulkWake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "instasave:bulk");
+            bulkWake.setReferenceCounted(false);
+        }
+        bulkWake.acquire(BULK_WAKE_MS); // 쉬는 동안에도 잠들지 않게. 하나 받을 때마다 시간을 새로 잡습니다
+        long left = bulkWaitUntil - SystemClock.elapsedRealtime();
+        if (left > 0 && "run".equals(bulk("status").optString("state"))) { // 쉬는 중에 멈추면 바로 알아채게 나눠서 쉽니다
+            worker.schedule(this::bulkStep, Math.min(left, 2000), TimeUnit.MILLISECONDS);
+            return;
+        }
+        synchronized (this) {
+            bulkAsked = false;
+        }
+        boolean more = false;
+        long wait = 0;
+        try {
+            JSONObject item = bulk("next_item", network());
+            if (item.length() > 0) {
+                bulkChanged();
+                Saver.Target target = new Saver.Target(item.getString("folder"), item.getString("album"),
+                        !item.getBoolean("photos"), item.getInt("height"));
+                Saver.Result r = Saver.save(this, item.getString("url"), 0, !item.getBoolean("again"), target);
+                JSONObject next = bulk("finished", item.getString("code"), r.ok, r.skipped, r.message, r.status);
+                more = next.getBoolean("more");
+                wait = next.getLong("wait");
+            }
+        } catch (Throwable t) { // 여기까지 온 오류는 되풀이될 수 있어 멈추고 알립니다
+            more = false;
+            try {
+                bulk("action", "pause", new JSONObject().put("why", "예상치 못한 오류가 났어요: " + t.getMessage()).toString());
+            } catch (Throwable ignored) {
+                // 기록도 못 하면 다음에 앱을 열 때 이어집니다
+            }
+        }
+        synchronized (this) {
+            more |= bulkAsked;
+            bulkRunning = more;
+        }
+        bulkChanged();
+        if (more) {
+            bulkWaitUntil = SystemClock.elapsedRealtime() + wait;
+            worker.submit(this::bulkStep);
+            return;
+        }
+        bulkWake.release();
+        JSONObject s = bulkStatus;
+        if (s != null && !appVisible) {
+            boolean done = "done".equals(s.optString("state"));
+            String why = s.optString("why");
+            if (done || !why.isEmpty()) { // 직접 멈춘 것이면 알리지 않습니다
+                Notifications.show(this, Notifications.CH_DONE, BULK_DONE_ID, done ? "다 받았어요" : "받기를 멈췄어요",
+                        done ? s.optString("text") : why + " " + s.optInt("left") + "개가 남았어요.", done, null, null);
+            }
+        }
+        bulkStatus = null;
+        leave();
+    }
+
+    private JSONObject bulk(String name, Object... args) {
+        Object[] all = new Object[args.length + 1];
+        all[0] = name;
+        System.arraycopy(args, 0, all, 1, args.length);
+        try {
+            return new JSONObject(PyHost.api(this).callAttr("bulk_call", all).toString());
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void bulkChanged() {
+        bulkStatus = bulk("status");
+        nm.notify(FGS_ID, progressNotification());
+        tellScreen();
+    }
+
+    private static void tellScreen() {
+        Runnable r = onBulk;
+        if (r != null) {
+            r.run();
+        }
+    }
+
+    private String network() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        return cm.getActiveNetwork() == null ? "none" : cm.isActiveNetworkMetered() ? "metered" : "free";
     }
 
     private Saver.Result execute(String url, int index, int batch, boolean skipSaved) throws InterruptedException {
@@ -261,6 +408,21 @@ public class SaveService extends Service {
     }
 
     private Notification progressNotification() {
+        JSONObject s = bulkStatus;
+        if (s != null) {
+            PendingIntent pause = PendingIntent.getService(this, 1, new Intent(this, SaveService.class).setAction(ACTION_BULK_PAUSE),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            return new Notification.Builder(this, Notifications.CH_PROGRESS)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("여러 개 받는 중 (" + s.optInt("done") + "/" + s.optInt("total") + ")")
+                    .setContentText(s.optString("text"))
+                    .setProgress(s.optInt("total"), s.optInt("done"), false)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(Notifications.openApp(this))
+                    .addAction(new Notification.Action.Builder(null, "멈추기", pause).build())
+                    .build();
+        }
         int total = Math.max(sessionTotal.get(), 1);
         String text = total > 1 ? "저장 중이에요… (" + sessionDone.get() + "/" + total + ")" : "저장 중이에요…";
         return new Notification.Builder(this, Notifications.CH_PROGRESS)
@@ -276,6 +438,9 @@ public class SaveService extends Service {
     @Override
     public void onDestroy() {
         worker.shutdown();
+        if (bulkWake != null && bulkWake.isHeld()) {
+            bulkWake.release();
+        }
         super.onDestroy();
     }
 

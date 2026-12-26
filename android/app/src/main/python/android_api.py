@@ -48,6 +48,13 @@ def _youtube():
     return youtube
 
 
+def _bulk():
+    _igdl()
+    import bulk
+
+    return bulk
+
+
 def init(data_dir):
     os.makedirs(data_dir, mode=0o700, exist_ok=True)
     os.environ["IGDL_DATA_DIR"] = data_dir
@@ -101,6 +108,10 @@ def handle(method, path, query):
             return _json(200, _watch().status())
         if method == "GET" and path == "/api/feed":
             return _json(200, {"items": _watch().feed()})
+        if method == "GET" and path == "/api/bulk/list":
+            return _json(200, _bulk().listing(q.get("name", [""])[0], q.get("kind", [""])[0], q.get("key", [""])[0]))
+        if method == "GET" and path == "/api/bulk/have":
+            return _json(200, _bulk().have(q.get("codes", [""])[0].split(",")))
         if method == "GET" and path == "/api/diag":
             return _json(200, {"text": diagnose(q.get("url", [""])[0])})
         return _json(404, {"error": "없는 주소예요."})
@@ -121,6 +132,11 @@ def watch_call(name, *args):
     if name == "check" and result.get("error"):
         log_error("자동 저장", _watch().profile_url(args[0]), result["error"], result.get("detail", ""))
     return json.dumps(result, ensure_ascii=False)
+
+
+def bulk_call(name, *args):
+    """자바가 부르는 여러 개 받기 기능(bulk.py의 함수). 결과는 JSON 문자열입니다."""
+    return json.dumps(getattr(_bulk(), name)(*args), ensure_ascii=False)
 
 
 def _clean_leftovers(cache_dir):
@@ -161,7 +177,8 @@ def save(url, index, cache_dir, skip_saved=False, videos_only=False, height=0):
                     "files": [{"path": str(got["video"]), "audio": str(got["audio"] or ""), "mime": "video/mp4",
                                "name": youtube.file_name(got["title"], code)}],
                 }, ensure_ascii=False)
-            files = lib.fetch_post(url, dest, only=index or None, meta=meta, videos_only=videos_only)
+            files = [] if index else _bulk().fetch(code, dest, videos_only, meta)
+            files = files or lib.fetch_post(url, dest, only=index or None, meta=meta, videos_only=videos_only)
         except BaseException:
             shutil.rmtree(dest, ignore_errors=True)
             raise
